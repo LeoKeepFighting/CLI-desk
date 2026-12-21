@@ -337,7 +337,7 @@ function updateAvailable(check) {
 }
 // 跑 strata update <args>:cmd.exe /c strata.cmd;收集 stdout+stderr;超时 kill。
 // 返回 { code, output, error };spawn 失败/超时 code 为 null,error 有值。
-function runStrataUpdate(args, { spawnImpl, env, timeoutMs = 90000, onOutput } = {}) {
+function runStrataUpdate(args, { spawnImpl, killTreeImpl, env, timeoutMs = 90000, onOutput } = {}) {
   return new Promise(resolve => {
     let child, out = '', done = false, timer = null;
     const finish = (code, error) => {
@@ -356,8 +356,16 @@ function runStrataUpdate(args, { spawnImpl, env, timeoutMs = 90000, onOutput } =
     child.stdout && child.stdout.on('data', onData);
     child.stderr && child.stderr.on('data', onData);
     child.on('error', err => finish(null, String((err && err.message) || err)));
-    child.on('exit', code => finish(code, ''));
-    timer = setTimeout(() => { try { child.kill(); } catch { } finish(null, 'timeout'); }, timeoutMs);
+    // 等 close 不等 exit:exit 可能先于 stdio 排空触发,尾块(往往正是 JSON 的结尾)会丢
+    child.on('close', code => finish(code, ''));
+    timer = setTimeout(() => {
+      // 按进程树杀:child.kill() 只杀 cmd.exe,真正的 strata 进程会变孤儿
+      try {
+        if (child.pid) (killTreeImpl || defaultKillTree)(child.pid);
+        else { try { child.kill(); } catch { } }
+      } catch { try { child.kill(); } catch { } }
+      finish(null, 'timeout');
+    }, timeoutMs);
   });
 }
 

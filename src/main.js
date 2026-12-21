@@ -315,7 +315,7 @@ ipcMain.handle('svc:stop', async (_e, which) => {
 
 // ---------- Strata 更新(手动:检查 → 确认 → 执行) ----------
 // 状态全在这里,随 svcDetail 下发给面板(2s 轮询重绘不丢状态)
-const strataUpdate = { checking: false, check: null, checkError: '', checkTime: 0, updating: false, output: '', result: null };
+const strataUpdate = { checking: false, confirming: false, check: null, checkError: '', checkTime: 0, updating: false, output: '', result: null };
 // feed 在 GitHub:Clash 在跑才注入代理,否则直连(失败会原样报错进面板)
 const updateProxyEnv = () => (svcManager.snapshot().clash.state === 'up' ? services.proxyEnvFor(true) : {});
 
@@ -354,14 +354,19 @@ ipcMain.handle('svc:metrics', async () => {
 });
 
 async function doStrataUpdateCheck() {
-  if (strataUpdate.checking || strataUpdate.updating) return { ok: false, reason: 'busy' };
+  if (strataUpdate.checking || strataUpdate.updating || strataUpdate.confirming) return { ok: false, reason: 'busy' };
   strataUpdate.checking = true; strataUpdate.checkError = '';
   try {
     const r = await services.runStrataUpdate(['update', '--check', '--output', 'json'], { env: updateProxyEnv(), timeoutMs: 90000 });
     const parsed = services.parseUpdateCheck(r.output);
-    if (r.error || !parsed) {
+    // 解析失败或结果里没有版本字段(strata 的错误 JSON 不长那样)都算失败;原始输出尾部带进面板,别只给泛泛的"无法解析"
+    if (r.error || !parsed || (!parsed.shape_engines && !parsed.control)) {
       strataUpdate.check = null;
-      strataUpdate.checkError = r.error === 'timeout' ? '检查超时(90 秒)' : (r.error || '无法解析检查结果');
+      const raw = String(r.output || '').trim().slice(-300);
+      strataUpdate.checkError = r.error === 'timeout' ? '检查超时(90 秒)'
+        : r.error ? r.error
+          : !parsed ? (raw || '无法解析检查结果')
+            : ('检查结果异常:' + raw);
       return { ok: false, error: strataUpdate.checkError };
     }
     strataUpdate.check = parsed; strataUpdate.checkTime = Date.now();
@@ -370,13 +375,18 @@ async function doStrataUpdateCheck() {
 }
 ipcMain.handle('strata:updateCheck', () => doStrataUpdateCheck());
 ipcMain.handle('strata:updateRun', async () => {
-  if (strataUpdate.updating || strataUpdate.checking) return { ok: false, reason: 'busy' };
-  const r = dialog.showMessageBoxSync(win, {
-    type: 'warning', title: '更新 Strata', buttons: ['更新', '取消'], defaultId: 1, cancelId: 1,
-    message: '现在执行 Strata 更新?',
-    detail: '更新若需停模型,当前正在进行的对话会中断;更新完会按原配置自动重启。',
-  });
-  if (r !== 0) return { ok: false, reason: 'canceled' };
+  if (strataUpdate.updating || strataUpdate.checking || strataUpdate.confirming) return { ok: false, reason: 'busy' };
+  // 异步对话框:同步版会冻结整个主进程(PTY 推送、轮询全停),弹窗看警告期间界面像死机
+  strataUpdate.confirming = true;
+  let r;
+  try {
+    r = await dialog.showMessageBox(win, {
+      type: 'warning', title: '更新 Strata', buttons: ['更新', '取消'], defaultId: 1, cancelId: 1,
+      message: '现在执行 Strata 更新?',
+      detail: '更新若需停模型,当前正在进行的对话会中断;更新完会按原配置自动重启。',
+    });
+  } finally { strataUpdate.confirming = false; }
+  if (r.response !== 0) return { ok: false, reason: 'canceled' };
   strataUpdate.updating = true; strataUpdate.output = ''; strataUpdate.result = null;
   try {
     const res = await services.runStrataUpdate(['update', '--yes', '--stop-model', '--start-again', '--output', 'json'], {

@@ -1336,7 +1336,7 @@ function strataUpdateHTML(u) {
   if (u.checkError) body = `<div class="svc-log">${esc('检查失败:' + u.checkError)}</div>`;
   else if (u.check) {
     const eng = (u.check.shape_engines || []).map(e =>
-      svcTile(e.title || e.shape || '模型引擎', esc(e.installed || '—'), e.status === 'current' ? '已是最新' : '可更新 → ' + esc(e.offered || ''))).join('');
+      svcTile(esc(e.title || e.shape || '模型引擎'), esc(e.installed || '—'), e.status === 'current' ? '已是最新' : '可更新 → ' + esc(e.offered || ''))).join('');
     const c = u.check.control || {};
     const ctl = svcTile('Control', esc(c.installed || '—'), c.status === 'current' ? '已是最新' : c.status === 'available' ? '可更新 → ' + esc(c.offered || '') : esc(c.status || ''));
     body = `<div class="svc-grid">${eng}${ctl}</div>`;

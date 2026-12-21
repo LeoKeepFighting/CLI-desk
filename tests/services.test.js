@@ -282,7 +282,7 @@ test('runStrataUpdate: exit 0 → {code:0,output};exit 非0 → code;spawn error
       if (fail) child.emit('error', new Error('ENOENT'));
       else {
         for (const c of chunks) { child.stdout.emit('data', Buffer.from(c)); child.stderr.emit('data', Buffer.from(c)); }
-        child.emit('exit', exitCode);
+        child.emit('exit', exitCode); child.emit('close', exitCode);
       }
     }, 5);
     child.spawnArgs = args; child.spawnFile = file;
@@ -320,8 +320,47 @@ test('runStrataUpdate: onOutput 收到增量块;输出累积截断到 20000 字�
       const { EventEmitter } = require('node:events');
       const child = new EventEmitter();
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
-      setTimeout(() => { child.stdout.emit('data', Buffer.from(big)); child.stdout.emit('data', Buffer.from(big)); child.emit('exit', 0); }, 5);
+      setTimeout(() => { child.stdout.emit('data', Buffer.from(big)); child.stdout.emit('data', Buffer.from(big)); child.emit('exit', 0); child.emit('close', 0); }, 5);
       return child;
     },
   }).then(r => { assert.ok(got.length >= 1); assert.ok(r.output.length <= 20000); });
+});
+
+// 审查修复 #1:exit 可能先于 stdio 排空触发(node 文档),尾块会丢——必须等 close
+test('runStrataUpdate: exit 之后到达的尾块不能丢(等 close 再收口)', async () => {
+  const { EventEmitter } = require('node:events');
+  const r = await services.runStrataUpdate(['update', '--check'], {
+    timeoutMs: 1000,
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+      setTimeout(() => {
+        child.stdout.emit('data', Buffer.from('{"a":'));
+        child.emit('exit', 0);                        // exit 先于 stdio 排空
+        child.stdout.emit('data', Buffer.from('1}')); // 尾块
+        child.emit('close', 0);
+      }, 5);
+      return child;
+    },
+  });
+  assert.strictEqual(r.code, 0);
+  assert.strictEqual(r.output, '{"a":1}');
+});
+// 审查修复 #2:超时只杀 cmd.exe 会留下孤儿 strata 进程——必须按进程树杀
+test('runStrataUpdate: 超时按进程树杀(taskkill /T /F 语义),不是只 child.kill', async () => {
+  const { EventEmitter } = require('node:events');
+  const killed = [];
+  const r = await services.runStrataUpdate(['update'], {
+    timeoutMs: 30,
+    killTreeImpl: pid => killed.push(pid),
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+      child.pid = 4321;
+      child.kill = () => { child.killedDirect = true; };
+      return child;
+    },
+  });
+  assert.strictEqual(r.error, 'timeout');
+  assert.deepStrictEqual(killed, [4321]);
 });
