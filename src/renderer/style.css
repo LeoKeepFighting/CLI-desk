@@ -216,7 +216,7 @@ svg { display: block; flex-shrink: 0; }
 .wordmark { display: flex; align-items: center; gap: 8px; font-family: var(--font-serif); font-size: 17px; color: var(--text-1); letter-spacing: .2px; }
 .wordmark .spark { color: var(--clay); }
 
-.side-actions { padding: 4px 8px 6px; display: flex; flex-direction: column; gap: 2px; }
+.side-actions { padding: 4px 8px 8px; display: flex; flex-direction: column; gap: 2px; border-bottom: 1px solid var(--border); }
 .new-chat {
   height: 36px; padding: 0 8px; border-radius: var(--radius); display: flex; align-items: center; gap: 10px;
   color: var(--brand); font-weight: 500; font-size: 14px; transition: background var(--dur-snap);
@@ -240,7 +240,8 @@ svg { display: block; flex-shrink: 0; }
 
 .section-head {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 10px 4px 18px; font-size: 12px; font-weight: 500; color: var(--text-3);
+  padding: 8px 10px 4px 18px; font-size: 12px; font-weight: 500; color: var(--text-3);
+  border-top: 1px solid var(--border);
 }
 .section-head .icon-btn { opacity: 0; }
 .section-head:hover .icon-btn { opacity: 1; }
@@ -712,7 +713,7 @@ body.col-resizing iframe { pointer-events: none; }
 .ql-empty { font-size: 12.5px; color: var(--text-4); padding: 6px 10px; line-height: 1.6; }
 
 /* ---------- 服务面板(Strata / Hindsight) ---------- */
-#svc-nav { display: flex; flex-direction: column; gap: 2px; padding: 2px 8px 8px; }
+#svc-nav { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px 8px; }
 .svc-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--text-2); }
 .svc-row:hover { background: var(--hover-soft); }
 .svc-row.active { background: var(--selected); }
