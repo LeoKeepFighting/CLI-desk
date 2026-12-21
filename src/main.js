@@ -313,6 +313,12 @@ ipcMain.handle('svc:stop', async (_e, which) => {
   return svcManager.stop(which).then(() => ({ ok: true }));
 });
 
+// ---------- Strata 更新(手动:检查 → 确认 → 执行) ----------
+// 状态全在这里,随 svcDetail 下发给面板(2s 轮询重绘不丢状态)
+const strataUpdate = { checking: false, check: null, checkError: '', checkTime: 0, updating: false, output: '', result: null };
+// feed 在 GitHub:Clash 在跑才注入代理,否则直连(失败会原样报错进面板)
+const updateProxyEnv = () => (svcManager.snapshot().clash.state === 'up' ? services.proxyEnvFor(true) : {});
+
 async function svcDetail(which) {
   const fetchJson = async url => {
     try {
@@ -328,6 +334,7 @@ async function svcDetail(which) {
       metrics: await fetchJson('http://127.0.0.1:8080/metrics'),
       status: await fetchJson('http://127.0.0.1:8080/status'),
       log: logPath ? services.readTail(logPath) : '',
+      update: { checking: strataUpdate.checking, check: strataUpdate.check, checkError: strataUpdate.checkError, checkTime: strataUpdate.checkTime, updating: strataUpdate.updating, output: strataUpdate.output, result: strataUpdate.result },
     };
   }
   return {
@@ -344,6 +351,41 @@ ipcMain.handle('svc:metrics', async () => {
     if (!res.ok) return { ok: false, error: 'HTTP ' + res.status };
     return { ok: true, data: await res.json() };
   } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+});
+
+async function doStrataUpdateCheck() {
+  if (strataUpdate.checking || strataUpdate.updating) return { ok: false, reason: 'busy' };
+  strataUpdate.checking = true; strataUpdate.checkError = '';
+  try {
+    const r = await services.runStrataUpdate(['update', '--check', '--output', 'json'], { env: updateProxyEnv(), timeoutMs: 90000 });
+    const parsed = services.parseUpdateCheck(r.output);
+    if (r.error || !parsed) {
+      strataUpdate.check = null;
+      strataUpdate.checkError = r.error === 'timeout' ? '检查超时(90 秒)' : (r.error || '无法解析检查结果');
+      return { ok: false, error: strataUpdate.checkError };
+    }
+    strataUpdate.check = parsed; strataUpdate.checkTime = Date.now();
+    return { ok: true, check: parsed };
+  } finally { strataUpdate.checking = false; }
+}
+ipcMain.handle('strata:updateCheck', () => doStrataUpdateCheck());
+ipcMain.handle('strata:updateRun', async () => {
+  if (strataUpdate.updating || strataUpdate.checking) return { ok: false, reason: 'busy' };
+  const r = dialog.showMessageBoxSync(win, {
+    type: 'warning', title: '更新 Strata', buttons: ['更新', '取消'], defaultId: 1, cancelId: 1,
+    message: '现在执行 Strata 更新?',
+    detail: '更新若需停模型,当前正在进行的对话会中断;更新完会按原配置自动重启。',
+  });
+  if (r !== 0) return { ok: false, reason: 'canceled' };
+  strataUpdate.updating = true; strataUpdate.output = ''; strataUpdate.result = null;
+  try {
+    const res = await services.runStrataUpdate(['update', '--yes', '--stop-model', '--start-again', '--output', 'json'], {
+      env: updateProxyEnv(), timeoutMs: 30 * 60000,
+      onOutput: chunk => { strataUpdate.output = (strataUpdate.output + chunk).slice(-20000); },
+    });
+    strataUpdate.result = { ok: res.code === 0, code: res.code, error: res.error || (res.code === 0 ? '' : '更新失败(退出码 ' + res.code + ')'), time: Date.now() };
+    return { ok: strataUpdate.result.ok, code: res.code, error: strataUpdate.result.error };
+  } finally { strataUpdate.updating = false; }
 });
 
 // ---------- Clash(mihomo 命名管道 API) ----------
