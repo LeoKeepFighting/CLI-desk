@@ -196,6 +196,63 @@ test('proxyEnvFor: active 时注入代理变量,否则空对象', () => {
   assert.deepStrictEqual(services.proxyEnvFor(false), {});
 });
 
+test('parseEnvBat: 解析 set K=V,去成对引号,忽略注释/空行', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'envbat-'));
+  const f = path.join(dir, 'env.bat');
+  fs.writeFileSync(f, [
+    '@echo off',
+    'rem 注释行',
+    'set FOO=bar',
+    'set QUOTED="a b"',
+    'set URL=pg0?data_dir=E:/x/y',
+    '',
+    '  set SPACED = trimmed  ',
+  ].join('\r\n'));
+  const env = services.parseEnvBat(f);
+  assert.strictEqual(env.FOO, 'bar');
+  assert.strictEqual(env.QUOTED, 'a b');
+  assert.strictEqual(env.URL, 'pg0?data_dir=E:/x/y');
+  assert.deepStrictEqual(services.parseEnvBat(path.join(dir, 'nope.bat')), {});
+});
+
+test('launchArgs(hindsight): pythonw + 模块入口 + cwd + env.bat 变量 + 日志 fd stdio', () => {
+  const r = services.launchArgs('hindsight');
+  assert.ok(r.file.endsWith('pythonw.exe'), 'file=' + r.file);
+  assert.strictEqual(path.dirname(r.file), path.join(services.HINDSIGHT_DIR, '.venv', 'Scripts'));
+  assert.strictEqual(r.args[0], '-c');
+  assert.ok(r.args[1].includes('hindsight_api.main'));
+  assert.strictEqual(r.opts.cwd, services.HINDSIGHT_DIR);
+  assert.strictEqual(r.opts.env.HINDSIGHT_API_PORT, '8888');
+  assert.strictEqual(r.opts.env.NO_PROXY, 'localhost,127.0.0.1');
+  assert.ok(Array.isArray(r.opts.stdio) && r.opts.stdio[0] === 'ignore');
+  assert.strictEqual(r.opts.stdio[1], r.opts.stdio[2]); // stdout/stderr 同一日志句柄
+  // 拿得到日志 fd 就是 number;被别的进程占着(EBUSY)则回退 'ignore',服务照常起
+  assert.ok(typeof r.opts.stdio[1] === 'number' || r.opts.stdio[1] === 'ignore');
+});
+
+test('launchArgs(strata/clash): 对象形态 {file,args,opts}', () => {
+  const s = services.launchArgs('strata');
+  assert.ok(s.file.endsWith('python.exe'));
+  assert.ok(s.args.includes(services.STRATA_CFG));
+  const c = services.launchArgs('clash');
+  assert.ok(c.file.endsWith('clash-verge.exe'));
+});
+
+test('isStrataBusy: generating/排队 → true;idle/缺数据 → false', () => {
+  assert.strictEqual(services.isStrataBusy({ live: { state: 'generating', queued: 0 } }), true);
+  assert.strictEqual(services.isStrataBusy({ live: { state: 'idle', queued: 2 } }), true);
+  assert.strictEqual(services.isStrataBusy({ live: { state: 'idle', queued: 0 } }), false);
+  assert.strictEqual(services.isStrataBusy({}), false);
+  assert.strictEqual(services.isStrataBusy(null), false);
+});
+
+test('termActive: 窗口内有输出 → true;久无输出/从无输出 → false', () => {
+  const now = 1000000;
+  assert.strictEqual(services.termActive(now - 5000, now, 30000), true);
+  assert.strictEqual(services.termActive(now - 31000, now, 30000), false);
+  assert.strictEqual(services.termActive(0, now, 30000), false);
+});
+
 test('readTail 返回文件末尾若干行', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'svc-tail-'));
   const f = path.join(dir, 'x.log');

@@ -1392,25 +1392,124 @@ function hindsightPanelHTML(d) {
   return head + grid + banks + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
+// ---- Clash 管理面板(节点/模式/连接/流量,走 mihomo 命名管道 API)----
+let clashData = { configs: null, proxies: null, connections: null, error: '' };
+let clashFilter = '';
+let clashTrafficPrev = null; // {t, dl, ul} 算速率
+
+async function refreshClashData() {
+  try {
+    const [cfg, px, conn] = await Promise.all([
+      api.clashApi('GET', '/configs'),
+      api.clashApi('GET', '/proxies'),
+      api.clashApi('GET', '/connections'),
+    ]);
+    clashData = {
+      configs: cfg.ok ? cfg.data : null,
+      proxies: px.ok ? px.data : null,
+      connections: conn.ok ? conn.data : null,
+      error: (!cfg.ok && !px.ok) ? (cfg.error || px.error || '') : '',
+    };
+  } catch (e) {
+    clashData = { configs: null, proxies: null, connections: null, error: String((e && e.message) || e) };
+  }
+}
+
+const fmtBytes = b => {
+  if (b == null) return '—';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0, v = b;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(1)) + ' ' + u[i];
+};
+const CLASH_MODES = { rule: '规则', global: '全局', direct: '直连' };
+const CLASH_GROUP_TYPES = ['Selector', 'URLTest', 'Fallback', 'LoadBalance'];
+
+function clashGroupsHTML() {
+  const all = (clashData.proxies && clashData.proxies.proxies) || null;
+  if (!all) return `<div class="svc-log">${esc(clashData.error || '连不上 mihomo 管道(Clash Verge 在跑吗?)')}</div>`;
+  const groups = Object.entries(all).filter(([, p]) => CLASH_GROUP_TYPES.includes(p.type));
+  if (!groups.length) return '<div class="svc-log">没有代理组</div>';
+  const f = clashFilter.trim().toLowerCase();
+  const html = groups.map(([name, g], gi) => {
+    const nodes = (g.all || []).map(n => (typeof n === 'string' ? n : n.name)).filter(n => n && n !== 'DIRECT' && n !== 'REJECT');
+    const shown = f ? nodes.filter(n => n.toLowerCase().includes(f)) : nodes;
+    if (f && !shown.length) return '';
+    return `<details class="svc-group"${gi === 0 && !f ? ' open' : ''}>
+      <summary>${esc(name)} <span class="svc-sub">当前: ${esc(g.now || '—')} · ${nodes.length} 节点</span></summary>
+      <div class="svc-nodes">${shown.map(n => `<button class="svc-chip${g.now === n ? ' active' : ''}" data-clash-group="${esc(name)}" data-clash-node="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+    </details>`;
+  }).join('');
+  return html || '<div class="svc-log">没有匹配「' + esc(clashFilter) + '」的节点</div>';
+}
+
+function clashConnsHTML() {
+  const c = clashData.connections;
+  if (!c) return '';
+  const now = Date.now();
+  let rate = '';
+  if (clashTrafficPrev) {
+    const dt = (now - clashTrafficPrev.t) / 1000;
+    if (dt > 0.5) {
+      const dl = ((c.downloadTotal || 0) - clashTrafficPrev.dl) / dt;
+      const ul = ((c.uploadTotal || 0) - clashTrafficPrev.ul) / dt;
+      rate = ` · ↓${fmtBytes(dl)}/s ↑${fmtBytes(ul)}/s`;
+    }
+  }
+  clashTrafficPrev = { t: now, dl: c.downloadTotal || 0, ul: c.uploadTotal || 0 };
+  const conns = (c.connections || []).slice(0, 10);
+  const rows = conns.map(x => {
+    const md = x.metadata || {};
+    const dest = md.host ? `${md.host}${md.destinationPort ? ':' + md.destinationPort : ''}` : (md.process || md.destinationIP || '—');
+    return `<tr><td>${esc(dest)}</td><td>${fmtBytes(x.upload)}</td><td>${fmtBytes(x.download)}</td><td>${esc((x.rule || '') + (x.rulePayload ? ' ' + x.rulePayload : ''))}</td></tr>`;
+  }).join('');
+  return `<div class="svc-sub">连接 ${conns.length}${(c.connections || []).length > 10 ? '(前10)' : ''} · 总 ↓${fmtBytes(c.downloadTotal)} ↑${fmtBytes(c.uploadTotal)}${rate}</div>
+    ${conns.length ? `<table class="svc-table"><thead><tr><th>去向</th><th>↑</th><th>↓</th><th>规则</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="svc-log">当前没有经过代理的连接</div>'}`;
+}
+
 function clashPanelHTML(d) {
   const st = (svcState && svcState.clash) || { state: 'unknown' };
   const head = `<div class="svc-head"><span class="svc-title">Clash</span><span class="svc-sub">代理客户端 · 127.0.0.1:${d.port || 7897}</span>
     <button class="btn btn-secondary" data-svc-start="clash">启动</button>
     <button class="btn btn-secondary" data-svc-stop="clash">停止</button></div>`;
-  const grid = `<div class="svc-grid">
-    ${svcTile('端口', String(d.port || 7897), '混合端口 HTTP/SOCKS')}
-    ${svcTile('状态', SVC_LABEL[st.state] || st.state, d.state === 'up' ? '新会话自动走代理' : '停止时新会话不走代理')}
-  </div>`;
-  const note = d.state === 'up'
-    ? '<div class="svc-log">Clash 运行中:之后新建的会话终端会自动带上 HTTP_PROXY/HTTPS_PROXY 环境变量(本地地址 127.0.0.1/localhost 直连)。已开着的会话不受影响,重开即生效。</div>'
-    : `<div class="svc-log">${esc(d.exe || '')} — 点击"启动"拉起 Clash Verge。停止会同时结束 GUI 与 mihomo 内核,不影响 verge.yaml 配置。</div>`;
-  return head + grid + note;
+  if (st.state !== 'up') {
+    return head + `<div class="svc-log">${st.state === 'starting' ? '启动中…' : 'Clash 未运行。点"启动"拉起 Clash Verge;停止会同时结束 GUI 与 mihomo 内核,不影响 verge.yaml 配置。运行后:新会话自动带代理环境变量,本地地址直连。'}</div>`;
+  }
+  const mode = (clashData.configs && clashData.configs.mode) || '';
+  const modes = Object.entries(CLASH_MODES).map(([m, label]) =>
+    `<button class="svc-mode-btn${mode === m ? ' active' : ''}" data-clash-mode="${m}">${label}</button>`).join('');
+  return head
+    + `<div class="svc-modes"><span class="svc-sub">代理模式</span>${modes}</div>`
+    + `<input class="svc-filter" id="clash-filter" placeholder="搜索节点…" value="${esc(clashFilter)}">`
+    + `<div id="clash-groups">${clashGroupsHTML()}</div>`
+    + `<div id="clash-conns">${clashConnsHTML()}</div>`;
+}
+
+function bindClashUI() {
+  document.querySelectorAll('[data-clash-mode]').forEach(b => { b.onclick = async () => {
+    const r = await api.clashApi('PUT', '/configs', { mode: b.dataset.clashMode });
+    toast(r && r.ok ? `已切换到${CLASH_MODES[b.dataset.clashMode]}模式` : '切换失败: ' + ((r && r.error) || ''));
+    await refreshClashData();
+    if (svcView === 'clash') { $('#svc-view').innerHTML = clashPanelHTML({}); bindClashUI(); }
+  }; });
+  document.querySelectorAll('[data-clash-node]').forEach(b => { b.onclick = async () => {
+    const r = await api.clashApi('PUT', '/proxies/' + encodeURIComponent(b.dataset.clashGroup), { now: b.dataset.clashNode });
+    toast(r && r.ok ? `已切换节点: ${b.dataset.clashNode}` : '切换失败: ' + ((r && r.error) || ''));
+    await refreshClashData();
+    if (svcView === 'clash') { $('#svc-view').innerHTML = clashPanelHTML({}); bindClashUI(); }
+  }; });
+  const fi = $('#clash-filter');
+  if (fi) fi.oninput = () => {
+    clashFilter = fi.value;
+    const g = $('#clash-groups');
+    if (g) g.innerHTML = clashGroupsHTML();
+  };
 }
 
 function bindSvcButtons() {
   document.querySelectorAll('[data-svc-stop]').forEach(b => { b.onclick = async () => {
     const r = await api.svcStop(b.dataset.svcStop);
-    if (r && r.ok === false && r.reason === 'sessions') toast(`${r.count} 个会话正在运行,请先关闭会话`);
+    if (r && r.ok === false && r.reason === 'tasks') toast('有任务正在执行(Strata 生成中或会话刚有输出),请等它结束或关闭会话后再停');
     else toast(r && r.ok ? '已停止' : '停止失败');
     svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
   }; });
@@ -1425,9 +1524,14 @@ async function svcPoll() {
   const which = svcView;
   if (!which) return;
   const d = await api.svcDetail(which);
+  if (which === 'clash') await refreshClashData();
   if (svcView !== which) return;
+  // 用户正在搜索框里打字时不整板重渲(避免丢焦点/断输入法);数据已在内存,blur 后恢复
+  const fi = document.querySelector('#clash-filter');
+  if (which === 'clash' && fi && document.activeElement === fi) return;
   $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : which === 'clash' ? clashPanelHTML(d) : hindsightPanelHTML(d);
   bindSvcButtons();
+  if (which === 'clash') bindClashUI();
 }
 
 $('#svc-nav').addEventListener('click', e => {

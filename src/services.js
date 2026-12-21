@@ -2,6 +2,7 @@
 // 后台服务(Strata / Hindsight)的生命周期管理:探测、启动、停止、启动序列、门禁。
 // 纯 CommonJS,不 require electron;依赖注入 spawn/fetch/sleep/netstat,便于 node --test。
 const fs = require('fs');
+const path = require('path');
 const { spawn: cpSpawn } = require('child_process');
 
 const STRATA_PY = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\python\\python.exe';
@@ -84,6 +85,19 @@ function proxyEnvFor(active) {
   return { HTTP_PROXY: PROXY_URL, HTTPS_PROXY: PROXY_URL, ALL_PROXY: PROXY_URL, NO_PROXY: no, no_proxy: no };
 }
 
+// 停止守卫的智能判定:只有"真有任务在跑"才阻止停服务。
+// Strata 侧:/metrics 的 live.state 生成中为 "generating"(实测),空闲 "idle";排队也算忙。
+function isStrataBusy(metrics) {
+  const l = metrics && metrics.live;
+  if (!l) return false;
+  return (typeof l.state === 'string' && l.state !== 'idle') || Number(l.queued) > 0;
+}
+// 终端侧:最近 windowMs 内有输出视为有任务在动(空闲会话等输入时没有输出)。
+// 启发式的盲区:任务在跑长静默命令(如编译)时可能放行——这是用户选定的权衡。
+function termActive(lastOut, now = Date.now(), windowMs = 30000) {
+  return lastOut > 0 && now - lastOut < windowMs;
+}
+
 // 读文件末尾若干行(日志尾用);文件不存在或读失败返回 ''
 function readTail(file, maxBytes = 200000, maxLines = 30) {
   try {
@@ -128,12 +142,47 @@ function defaultNetstat() {
   });
 }
 
+// 解析 env.bat 里的 `set KEY=VALUE` 行(去成对引号;@echo off/rem/空行自然不匹配)
+function parseEnvBat(file) {
+  const out = {};
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return out; }
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*set\s+([^=]+?)\s*=(.*)$/i);
+    if (!m) continue;
+    let v = m[2].trim();
+    if (v.length >= 2 && ((v[0] === '"' && v.endsWith('"')) || (v[0] === "'" && v.endsWith("'")))) v = v.slice(1, -1);
+    out[m[1].trim()] = v;
+  }
+  return out;
+}
+
+// 启动参数(对象形态):{ file, args, opts }
+// hindsight 用 pythonw.exe(GUI 子系统,永不创建控制台)直接跑模块入口,
+// 绕开 cmd.exe 在 electron 环境下被 Windows Terminal 接管弹出窗口的问题;
+// env.bat 变量 spawn 时解析注入,日志用打开的 fd 接住(等价于原来的 >> server.log 2>&1)。
 function launchArgs(which) {
   if (which === 'strata') {
-    return [STRATA_PY, [STRATA_SERVER, '--engine', 'strata', '--config', STRATA_CFG, '--port', String(SERVICES.strata.port)], undefined];
+    return {
+      file: STRATA_PY,
+      args: [STRATA_SERVER, '--engine', 'strata', '--config', STRATA_CFG, '--port', String(SERVICES.strata.port)],
+      opts: undefined,
+    };
   }
-  if (which === 'hindsight') return ['cmd.exe', ['/c', 'call env.bat && .venv\\Scripts\\hindsight-api.exe >> logs\\server.log 2>&1'], { cwd: HINDSIGHT_DIR }];
-  return [CLASH_EXE, [], undefined];
+  if (which === 'hindsight') {
+    let logFd = 'ignore';
+    try { logFd = fs.openSync(path.join(HINDSIGHT_DIR, 'logs', 'server.log'), 'a'); } catch { }
+    return {
+      file: path.join(HINDSIGHT_DIR, '.venv', 'Scripts', 'pythonw.exe'),
+      args: ['-c', 'from hindsight_api.main import main; main()'],
+      opts: {
+        cwd: HINDSIGHT_DIR,
+        env: { ...process.env, ...parseEnvBat(path.join(HINDSIGHT_DIR, 'env.bat')) },
+        stdio: ['ignore', logFd, logFd],
+      },
+    };
+  }
+  return { file: CLASH_EXE, args: [], opts: undefined };
 }
 
 const WHICH = ['strata', 'hindsight', 'clash'];
@@ -201,7 +250,7 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
         state[which].state = 'starting';
         if (onEvent) onEvent(snapshot());
         try {
-          const [file, args, opts] = launchArgs(which);
+          const { file, args, opts } = launchArgs(which);
           const p = doSpawn(file, args, opts);
           state[which].pid = (p && p.pid) || null;
           if (p && p.unref) p.unref();
@@ -271,4 +320,4 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
 const strataActive = snap => snap.strata.state !== 'down';
 const hindsightOrphan = snap => snap.strata.state === 'down' && snap.hindsight.state !== 'down';
 
-module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, STRATA_CFG, HINDSIGHT_DIR };
+module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR };

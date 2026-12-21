@@ -255,11 +255,12 @@ function spawnClaude({ termId, cwd, args, cols, rows }) {
     env: childEnv(),
     useConpty: true,
   });
-  const t = { proc, buf: '', timer: null };
+  const t = { proc, buf: '', timer: null, lastOut: 0 };
   terms.set(termId, t);
   if (warn) send('pty:data', termId, warn);
   proc.onData(data => {
     // 合并 16ms 内的输出再发给渲染进程，减少 IPC 次数
+    t.lastOut = Date.now(); // 停止守卫用:最近是否有任务在活动
     t.buf += data;
     if (!t.timer) {
       t.timer = setTimeout(() => {
@@ -301,9 +302,20 @@ const svcManager = services.createManager({ onEvent: s => send('svc:status', s) 
 
 ipcMain.handle('svc:get', () => svcManager.snapshot());
 ipcMain.handle('svc:start', (_e, which) => svcManager.start(which));
-ipcMain.handle('svc:stop', (_e, which) => {
-  // 停止守卫:有会话终端在跑就阻止,免得停引擎把任务停失败
-  if (terms.size > 0) return { ok: false, reason: 'sessions', count: terms.size };
+ipcMain.handle('svc:stop', async (_e, which) => {
+  // 智能守卫:只有"真有任务在跑"才阻止,免得停引擎把任务停失败。
+  // 判定 = Strata 生成中/有排队,或任一终端 30 秒内有输出;
+  // 开着但空闲的会话(包括正在跟我聊天的这个,只要当下没在输出)不算。
+  const now = Date.now();
+  const activeTerms = [...terms.values()].filter(t => services.termActive(t.lastOut, now)).length;
+  let busy = activeTerms > 0;
+  if (!busy) {
+    try {
+      const res = await fetch('http://127.0.0.1:8080/metrics', { signal: AbortSignal.timeout(2500) });
+      busy = services.isStrataBusy(await res.json());
+    } catch { /* 指标拿不到按不忙处理(fail-open) */ }
+  }
+  if (busy) return { ok: false, reason: 'tasks', count: activeTerms };
   return svcManager.stop(which).then(() => ({ ok: true }));
 });
 
@@ -341,6 +353,10 @@ async function svcDetail(which) {
   };
 }
 ipcMain.handle('svc:detail', (_e, which) => svcDetail(which));
+
+// ---------- Clash(mihomo 命名管道 API) ----------
+const clashApi = require('./clash-api').createClashApi();
+ipcMain.handle('clash:api', (_e, method, p, body) => clashApi.request(method, p, body));
 
 // ---------- 会话列表 ----------
 function buildState() {

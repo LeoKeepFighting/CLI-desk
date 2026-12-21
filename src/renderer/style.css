@@ -729,5 +729,19 @@ body.col-resizing iframe { pointer-events: none; }
 .svc-table th, .svc-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); color: var(--text-2); }
 .svc-table th { font-weight: 500; color: var(--text-4); }
 .svc-log { background: var(--hover-soft); border-radius: 10px; padding: 10px 12px; font-size: 11px; color: var(--text-3); max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+/* Clash 管理:模式按钮 / 节点搜索 / 代理组 / 节点 chips */
+.svc-modes { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.svc-mode-btn { border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); border-radius: 8px; padding: 4px 12px; font-size: 12px; cursor: pointer; }
+.svc-mode-btn:hover { background: var(--hover-soft); }
+.svc-mode-btn.active { border-color: var(--accent, #4a9eff); color: var(--accent, #4a9eff); font-weight: 600; }
+.svc-filter { width: 100%; box-sizing: border-box; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-1); border-radius: 8px; padding: 6px 10px; font-size: 12px; margin-bottom: 10px; outline: none; }
+.svc-filter:focus { border-color: var(--accent, #4a9eff); }
+.svc-group { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; background: var(--surface-2); }
+.svc-group summary { cursor: pointer; padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--text-1); user-select: none; }
+.svc-group summary .svc-sub { font-weight: 400; margin-left: 6px; }
+.svc-nodes { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px 10px; max-height: 180px; overflow: auto; }
+.svc-chip { border: 1px solid var(--border); background: transparent; color: var(--text-2); border-radius: 999px; padding: 3px 10px; font-size: 11px; cursor: pointer; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-chip:hover { background: var(--hover-soft); color: var(--text-1); }
+.svc-chip.active { border-color: var(--accent, #4a9eff); color: var(--accent, #4a9eff); font-weight: 600; }
 .svc-blocked { opacity: 0.45; cursor: not-allowed; }
 .new-chat:disabled, .proj-chip:disabled { opacity: 0.45; cursor: not-allowed; }
