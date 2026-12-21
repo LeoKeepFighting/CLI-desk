@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('api', {
   svcStop: which => ipcRenderer.invoke('svc:stop', which),
   svcDetail: which => ipcRenderer.invoke('svc:detail', which),
   strataMetrics: () => ipcRenderer.invoke('svc:metrics'),
+  strataUpdateCheck: () => ipcRenderer.invoke('strata:updateCheck'),
+  strataUpdateRun: () => ipcRenderer.invoke('strata:updateRun'),
   onSvcStatus: cb => ipcRenderer.on('svc:status', (_e, s) => cb(s)),
   // Clash(mihomo 命名管道 API):切节点/切模式/看连接
   clashApi: (method, p, body) => ipcRenderer.invoke('clash:api', method, p, body),

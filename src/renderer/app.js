@@ -1325,14 +1325,39 @@ const fmtGB = b => (b / 1e9).toFixed(1);
 const fmtClock = ts => { const t = new Date(ts * 1000); return [t.getHours(), t.getMinutes(), t.getSeconds()].map(n => String(n).padStart(0, '0')).join(':'); };
 const svcTile = (label, value, sub) => `<div class="svc-tile"><div class="svc-tile-label">${label}</div><div class="svc-tile-value">${value}</div>${sub ? `<div class="svc-tile-sub">${sub}</div>` : ''}</div>`;
 
+// Strata 更新区:检查按钮 + 结果卡片 + 更新按钮/进度。状态全来自主进程(d.update),轮询重绘不丢。
+function strataUpdateHTML(u) {
+  if (!u) return '';
+  const busy = u.checking || u.updating;
+  const head = `<div class="svc-head"><span class="svc-title">更新</span>
+    <button class="btn btn-secondary" data-strata-check ${busy ? 'disabled' : ''}>${u.checking ? '检查中…' : '检查更新'}</button>
+    ${u.check && !busy && strataHasUpdate(u.check) ? '<button class="btn btn-secondary" data-strata-run>立即更新</button>' : ''}</div>`;
+  let body = '';
+  if (u.checkError) body = `<div class="svc-log">${esc('检查失败:' + u.checkError)}</div>`;
+  else if (u.check) {
+    const eng = (u.check.shape_engines || []).map(e =>
+      svcTile(e.title || e.shape || '模型引擎', esc(e.installed || '—'), e.status === 'current' ? '已是最新' : '可更新 → ' + esc(e.offered || ''))).join('');
+    const c = u.check.control || {};
+    const ctl = svcTile('Control', esc(c.installed || '—'), c.status === 'current' ? '已是最新' : c.status === 'available' ? '可更新 → ' + esc(c.offered || '') : esc(c.status || ''));
+    body = `<div class="svc-grid">${eng}${ctl}</div>`;
+  }
+  if (u.updating) body += `<pre class="svc-log">${esc((u.output || '').slice(-4000)) || '更新中…'}</pre>`;
+  if (u.result) body += `<div class="svc-sub">${u.result.ok ? '更新完成' : esc('更新失败:' + (u.result.error || ''))}</div>`;
+  return head + body;
+}
+// 与 services.updateAvailable 同逻辑(渲染层不能 require 主进程模块)
+const strataHasUpdate = c => !!(c.control && c.control.status === 'available') || (Array.isArray(c.shape_engines) && c.shape_engines.some(e => e && e.status !== 'current'));
+
 function strataPanelHTML(d) {
   const head = `<div class="svc-head"><span class="svc-title">Strata</span>
     <span class="svc-sub">${esc((d.metrics && d.metrics.engine && d.metrics.engine.model) || '')}</span>
     <button class="btn btn-secondary" data-svc-start="strata">启动</button>
     <button class="btn btn-secondary" data-svc-stop="strata">停止</button></div>`;
-  if (!d.metrics || d.metrics.error) return head + `<div class="svc-log">${esc((d.metrics && d.metrics.error) || '服务未运行')}</div>`;
+  // 更新区只在 Windows 渲染;state 是全局会话状态(sessions:get 带回 platform)
+  const upd = (state && state.platform === 'win32') ? strataUpdateHTML(d.update) : '';
+  if (!d.metrics || d.metrics.error) return head + upd + `<div class="svc-log">${esc((d.metrics && d.metrics.error) || '服务未运行')}</div>`;
   const m = d.metrics, live = m.live || {}, hw = m.hardware || {}, eng = m.engine || {};
-  const state = `<div class="svc-sub">${esc(live.state || '')}${live.phase ? ' · ' + esc(live.phase) : ''}${live.queued ? ' · 排队 ' + live.queued : ''}</div>`;
+  const stateDiv = `<div class="svc-sub">${esc(live.state || '')}${live.phase ? ' · ' + esc(live.phase) : ''}${live.queued ? ' · 排队 ' + live.queued : ''}</div>`;
   const grid = `<div class="svc-grid">
     ${svcTile('速度', live.tok_s != null ? live.tok_s.toFixed(0) + ' t/s' : '—', '均值 ' + (live.tok_s_mean != null ? live.tok_s_mean.toFixed(0) : '—'))}
     ${svcTile('GPU 负载', (hw.gpu_util != null ? hw.gpu_util : '—') + '%', esc((m.hardware_static && m.hardware_static.gpu_name) || ''))}
@@ -1347,7 +1372,7 @@ function strataPanelHTML(d) {
   const table = reqs.length ? `<table class="svc-table"><thead><tr><th>时间</th><th>状态</th><th>Prompt</th><th>复用</th><th>输出</th><th>t/s</th><th>时长</th></tr></thead><tbody>
     ${reqs.map(r => `<tr><td>${fmtClock(r.time)}</td><td>${esc(r.finish || '')}</td><td>${r.prompt_tokens != null ? r.prompt_tokens : ''}</td><td>${r.reused != null ? r.reused : ''}</td><td>${r.output_tokens != null ? r.output_tokens : ''}</td><td>${r.decode_tok_s != null ? r.decode_tok_s.toFixed(1) : ''}</td><td>${r.duration_s != null ? r.duration_s.toFixed(1) + 's' : ''}</td></tr>`).join('')}
   </tbody></table>` : '';
-  return head + state + grid + table + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
+  return head + upd + stateDiv + grid + table + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
 function hindsightPanelHTML(d) {
@@ -1446,6 +1471,17 @@ function bindSvcButtons() {
     toast('启动中,模型加载可能需要一两分钟…');
     await api.svcStart(b.dataset.svcStart);
     svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
+  }; });
+  document.querySelectorAll('[data-strata-check]').forEach(b => { b.onclick = async () => {
+    const r = await api.strataUpdateCheck();
+    if (r && !r.ok && r.reason === 'busy') toast('更新操作进行中,请稍候');
+    // 成功/失败都由 2s 轮询把最新 d.update 渲染出来
+  }; });
+  document.querySelectorAll('[data-strata-run]').forEach(b => { b.onclick = async () => {
+    toast('更新中…下载可能需要几分钟');
+    const r = await api.strataUpdateRun();
+    if (r && r.reason === 'canceled') return;
+    if (r && !r.ok) toast('更新失败:' + (r.error || ''));
   }; });
 }
 
