@@ -303,19 +303,13 @@ const svcManager = services.createManager({ onEvent: s => send('svc:status', s) 
 ipcMain.handle('svc:get', () => svcManager.snapshot());
 ipcMain.handle('svc:start', (_e, which) => svcManager.start(which));
 ipcMain.handle('svc:stop', async (_e, which) => {
-  // 智能守卫:只有"真有任务在跑"才阻止,免得停引擎把任务停失败。
-  // 判定 = Strata 生成中/有排队,或任一终端 30 秒内有输出;
-  // 开着但空闲的会话(包括正在跟我聊天的这个,只要当下没在输出)不算。
-  const now = Date.now();
-  const activeTerms = [...terms.values()].filter(t => services.termActive(t.lastOut, now)).length;
-  let busy = activeTerms > 0;
-  if (!busy) {
-    try {
-      const res = await fetch('http://127.0.0.1:8080/metrics', { signal: AbortSignal.timeout(2500) });
-      busy = services.isStrataBusy(await res.json());
-    } catch { /* 指标拿不到按不忙处理(fail-open) */ }
-  }
-  if (busy) return { ok: false, reason: 'tasks', count: activeTerms };
+  // 只检查 Strata 是否忙(生成中或有排队);终端活动不算,否则聊天时永远停不了。
+  let busy = false;
+  try {
+    const res = await fetch('http://127.0.0.1:8080/metrics', { signal: AbortSignal.timeout(2500) });
+    busy = services.isStrataBusy(await res.json());
+  } catch { /* 指标拿不到按不忙处理(fail-open) */ }
+  if (busy) return { ok: false, reason: 'tasks', count: 1 };
   return svcManager.stop(which).then(() => ({ ok: true }));
 });
 
