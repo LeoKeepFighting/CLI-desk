@@ -1,0 +1,207 @@
+'use strict';
+// 后台服务(Strata / Hindsight)的生命周期管理:探测、启动、停止、启动序列、门禁。
+// 纯 CommonJS,不 require electron;依赖注入 spawn/fetch/sleep/netstat,便于 node --test。
+const fs = require('fs');
+const { spawn: cpSpawn } = require('child_process');
+
+const STRATA_PY = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\python\\python.exe';
+const STRATA_SERVER = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\serve\\server.py';
+const STRATA_CFG = 'E:\\Strata\\install\\strata-qwen4-35b-a3b-ud-q4_k_xl.json';
+const HINDSIGHT_DIR = 'E:\\Project\\01-apps\\hindsight';
+const START_TIMEOUT_MS = 300000; // 模型加载可能一两分钟,留 5 分钟
+const POLL_INTERVAL_MS = 3000;
+
+const SERVICES = {
+  strata: {
+    name: 'Strata', port: 8080, healthUrl: 'http://127.0.0.1:8080/health',
+    // 端口通但模型没加载完不算就绪(Review Focus 1)
+    ready: h => !!h && h.status === 'ok' && h.loaded === true,
+  },
+  hindsight: {
+    name: 'Hindsight', port: 8888, healthUrl: 'http://127.0.0.1:8888/health',
+    ready: h => !!h && h.status === 'healthy',
+  },
+};
+
+// netstat -ano 文本里取某端口 LISTENING 行的 PID;TIME_WAIT 等不算
+function parsePidFromNetstat(text, port) {
+  for (const line of String(text).split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols[0] !== 'TCP' || cols.length < 5) continue;
+    if (cols[3] !== 'LISTENING') continue;
+    if (cols[1] === `127.0.0.1:${port}`) return Number(cols[cols.length - 1]);
+  }
+  return null;
+}
+
+const hasRefused = e => !!e && (
+  e.code === 'ECONNREFUSED' ||
+  (e.cause && (e.cause.code === 'ECONNREFUSED' ||
+    (Array.isArray(e.cause.errors) && e.cause.errors.some(x => x && x.code === 'ECONNREFUSED'))))
+);
+
+// 2xx+JSON → up(带 data);ECONNREFUSED → down;超时/非 2xx/解析错 → unknown(fail-open 依据)
+async function probeHealth(url, { fetchImpl, timeoutMs = 2500 } = {}) {
+  const f = fetchImpl || globalThis.fetch;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await f(url, { signal: ac.signal });
+    if (!res || !res.ok) return { state: 'unknown' };
+    return { state: 'up', data: await res.json() };
+  } catch (err) {
+    if (hasRefused(err)) return { state: 'down' };
+    return { state: 'unknown' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 读文件末尾若干行(日志尾用);文件不存在或读失败返回 ''
+function readTail(file, maxBytes = 200000, maxLines = 30) {
+  try {
+    const st = fs.statSync(file);
+    const start = Math.max(0, st.size - maxBytes);
+    const len = st.size - start;
+    const buf = Buffer.alloc(len);
+    const fd = fs.openSync(file, 'r');
+    try { fs.readSync(fd, buf, 0, len, start); } finally { fs.closeSync(fd); }
+    const lines = buf.toString('utf8').split(/\r?\n/);
+    if (start > 0) lines.shift(); // 首行可能被截断
+    return lines.slice(-maxLines).join('\n');
+  } catch { return ''; }
+}
+
+function defaultSpawn(file, args, opts) {
+  return cpSpawn(file, args, { detached: true, stdio: 'ignore', windowsHide: true, ...opts });
+}
+function defaultKillTree(pid) {
+  return new Promise(resolve => {
+    try {
+      const p = cpSpawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+      p.on('exit', resolve); p.on('error', resolve);
+    } catch { resolve(); }
+  });
+}
+function defaultNetstat() {
+  return new Promise(resolve => {
+    try {
+      let out = '';
+      const p = cpSpawn('netstat.exe', ['-ano'], { windowsHide: true });
+      p.stdout.setEncoding('utf8');
+      p.stdout.on('data', d => { out += d; });
+      p.on('exit', () => resolve(out)); p.on('error', () => resolve(''));
+    } catch { resolve(''); }
+  });
+}
+
+function launchArgs(which) {
+  if (which === 'strata') {
+    return [STRATA_PY, [STRATA_SERVER, '--engine', 'strata', '--config', STRATA_CFG, '--port', String(SERVICES.strata.port)], undefined];
+  }
+  return ['cmd.exe', ['/c', 'call env.bat && .venv\\Scripts\\hindsight-api.exe >> logs\\server.log 2>&1'], { cwd: HINDSIGHT_DIR }];
+}
+
+function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } = {}) {
+  const doSpawn = spawn || defaultSpawn;
+  const doKill = killTree || defaultKillTree;
+  const doNetstat = netstat || defaultNetstat;
+  const doSleep = sleep || (ms => new Promise(r => setTimeout(r, ms)));
+  const state = {};
+  for (const which of Object.keys(SERVICES)) state[which] = { state: 'unknown', pid: null, health: null, since: 0 };
+
+  async function probe(which) {
+    const r = await probeHealth(SERVICES[which].healthUrl, { fetchImpl });
+    const st = state[which];
+    if (r.state === 'up') {
+      st.state = SERVICES[which].ready(r.data) ? 'up' : 'starting';
+      st.health = r.data;
+      st.since = Date.now();
+    } else if (r.state === 'down') {
+      st.state = 'down'; st.health = null;
+    } else {
+      st.state = 'unknown'; st.health = null;
+    }
+    return st;
+  }
+
+  function snapshot() {
+    let gateReady = true, gateReason = '';
+    for (const which of Object.keys(SERVICES)) {
+      const st = state[which];
+      if (st.state === 'up' || st.state === 'unknown') continue; // unknown fail-open
+      gateReady = false;
+      if (!gateReason) {
+        gateReason = st.state === 'starting' ? `${SERVICES[which].name} 启动中`
+          : st.state === 'error' ? `${SERVICES[which].name} 启动失败`
+            : `${SERVICES[which].name} 未启动`;
+      }
+    }
+    return {
+      strata: { ...state.strata },
+      hindsight: { ...state.hindsight },
+      gateReady,
+      gateReason,
+    };
+  }
+
+  // 确保某服务在跑:down 就 spawn,然后轮询到 up;超时 → error。已在跑(收养)不重复启动。
+  async function ensureUp(which) {
+    let st = await probe(which);
+    if (st.state !== 'up' && st.state !== 'starting') {
+      state[which].state = 'starting';
+      if (onEvent) onEvent(snapshot());
+      try {
+        const [file, args, opts] = launchArgs(which);
+        const p = doSpawn(file, args, opts);
+        state[which].pid = (p && p.pid) || null;
+        if (p && p.unref) p.unref();
+      } catch {
+        state[which].state = 'error';
+        return state[which];
+      }
+    }
+    const deadline = Date.now() + START_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      st = await probe(which);
+      if (st.state === 'up') return st;
+      await doSleep(POLL_INTERVAL_MS);
+    }
+    state[which].state = 'error';
+    return state[which];
+  }
+
+  async function refresh() {
+    await Promise.all(Object.keys(SERVICES).map(probe));
+    const s = snapshot();
+    if (onEvent) onEvent(s);
+    return s;
+  }
+
+  async function sequence() {
+    await ensureUp('strata');      // Hindsight 拿 Strata 当提取模型,必须先起
+    await ensureUp('hindsight');
+    return refresh();
+  }
+
+  async function start(which) {
+    await ensureUp(which);
+    return refresh();
+  }
+
+  async function stop(which) {
+    const pid = parsePidFromNetstat(await doNetstat(), SERVICES[which].port);
+    if (pid) { await doKill(pid); state[which].pid = null; }
+    state[which].state = 'down';
+    if (which === 'strata') { // 级联停 Hindsight
+      const pid2 = parsePidFromNetstat(await doNetstat(), SERVICES.hindsight.port);
+      if (pid2) { await doKill(pid2); state.hindsight.pid = null; }
+      state.hindsight.state = 'down';
+    }
+    return true;
+  }
+
+  return { refresh, snapshot, sequence, start, stop };
+}
+
+module.exports = { SERVICES, parsePidFromNetstat, probeHealth, readTail, createManager };

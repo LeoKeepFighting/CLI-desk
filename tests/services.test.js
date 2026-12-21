@@ -1,0 +1,120 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const services = require('../src/services');
+
+const NETSTAT_SAMPLE = [
+  '  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       12776',
+  '  TCP    127.0.0.1:8888         0.0.0.0:0              LISTENING       7232',
+  '  TCP    127.0.0.1:54321        127.0.0.1:8080         TIME_WAIT       0',
+].join('\n');
+
+const STRATA_READY = { status: 'ok', loaded: true };
+const HINDSIGHT_READY = { status: 'healthy' };
+
+function refused() { const e = new Error('refused'); e.code = 'ECONNREFUSED'; return e; }
+function timedOut() { const e = new Error('timeout'); e.code = 'ETIMEDOUT'; return e; }
+
+// 按 URL 端口路由到 strata/hindsight 的假 fetch;opts[which] 是 () => 数据 或 () => Error
+function fakeFetch(opts) {
+  return async (url) => {
+    const which = url.includes(':8080') ? 'strata' : 'hindsight';
+    const r = opts[which]();
+    if (r instanceof Error) throw r;
+    return { ok: true, status: 200, json: async () => r };
+  };
+}
+
+test('parsePidFromNetstat 取 LISTENING 行末列 PID', () => {
+  assert.strictEqual(services.parsePidFromNetstat(NETSTAT_SAMPLE, 8080), 12776);
+  assert.strictEqual(services.parsePidFromNetstat(NETSTAT_SAMPLE, 8888), 7232);
+  assert.strictEqual(services.parsePidFromNetstat(NETSTAT_SAMPLE, 9999), null);
+});
+
+test('probeHealth: 2xx+JSON → up;ECONNREFUSED → down;超时 → unknown', async () => {
+  assert.deepStrictEqual(
+    await services.probeHealth('http://x/health', { fetchImpl: async () => ({ ok: true, status: 200, json: async () => STRATA_READY }) }),
+    { state: 'up', data: STRATA_READY });
+  assert.deepStrictEqual(
+    await services.probeHealth('http://x/health', { fetchImpl: async () => { throw refused(); } }),
+    { state: 'down' });
+  assert.deepStrictEqual(
+    await services.probeHealth('http://x/health', { fetchImpl: async () => { throw timedOut(); } }),
+    { state: 'unknown' });
+  assert.deepStrictEqual(
+    await services.probeHealth('http://x/health', { fetchImpl: async () => ({ ok: false, status: 500, json: async () => ({}) }) }),
+    { state: 'unknown' });
+});
+
+test('manager: 两服务 up → gateReady true, gateReason ""', async () => {
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => STRATA_READY, hindsight: () => HINDSIGHT_READY }),
+  });
+  await m.refresh();
+  const s = m.snapshot();
+  assert.strictEqual(s.strata.state, 'up');
+  assert.strictEqual(s.hindsight.state, 'up');
+  assert.strictEqual(s.gateReady, true);
+  assert.strictEqual(s.gateReason, '');
+});
+
+test('manager: strata down 时 sequence 先起 strata 再起 hindsight', async () => {
+  const spawned = [];
+  const spawnedSet = new Set();
+  const m = services.createManager({
+    fetchImpl: fakeFetch({
+      strata: () => (spawnedSet.has('strata') ? STRATA_READY : refused()),
+      hindsight: () => (spawnedSet.has('hindsight') ? HINDSIGHT_READY : refused()),
+    }),
+    spawn: (file, args) => {
+      const which = String(args).toLowerCase().includes('hindsight') ? 'hindsight' : 'strata';
+      spawned.push(which); spawnedSet.add(which);
+      return { pid: 1, unref() {} };
+    },
+    sleep: async () => {},
+  });
+  const s = await m.sequence();
+  assert.deepStrictEqual(spawned, ['strata', 'hindsight']);
+  assert.strictEqual(s.gateReady, true);
+});
+
+test('manager: sequence 不重复启动已在跑的服务(收养)', async () => {
+  const spawned = [];
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => STRATA_READY, hindsight: () => HINDSIGHT_READY }),
+    spawn: (file, args) => { spawned.push(String(args)); return { pid: 1, unref() {} }; },
+    sleep: async () => {},
+  });
+  await m.sequence();
+  assert.deepStrictEqual(spawned, []);
+});
+
+test('manager: probe unknown 不阻塞门禁(fail-open)', async () => {
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => timedOut(), hindsight: () => timedOut() }),
+  });
+  await m.refresh();
+  assert.strictEqual(m.snapshot().gateReady, true);
+});
+
+test('manager: stop(strata) 级联 stop(hindsight)', async () => {
+  const killed = [];
+  const m = services.createManager({
+    netstat: async () => NETSTAT_SAMPLE,
+    killTree: async (pid) => { killed.push(pid); },
+    fetchImpl: fakeFetch({ strata: () => STRATA_READY, hindsight: () => HINDSIGHT_READY }),
+  });
+  await m.stop('strata');
+  assert.deepStrictEqual(killed, [12776, 7232]);
+});
+
+test('readTail 返回文件末尾若干行', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'svc-tail-'));
+  const f = path.join(dir, 'x.log');
+  fs.writeFileSync(f, Array.from({ length: 50 }, (_, i) => 'line' + i).join('\n'));
+  assert.strictEqual(services.readTail(f, 200000, 30), Array.from({ length: 30 }, (_, i) => 'line' + (20 + i)).join('\n'));
+  assert.strictEqual(services.readTail(path.join(dir, 'nope.log')), '');
+});
