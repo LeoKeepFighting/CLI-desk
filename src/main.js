@@ -7,6 +7,7 @@ const os = require('os');
 const crypto = require('crypto');
 const pty = require('node-pty');
 const scanner = require('./scanner');
+const services = require('./services');
 
 // ---------- 配置 ----------
 // 应用名决定配置目录（%APPDATA%CLI-desk）。从旧名字升级上来时，把旧配置搬过来一次。
@@ -290,6 +291,42 @@ ipcMain.handle('pty:kill', (_e, termId) => {
   const t = terms.get(termId);
   if (t) { try { t.proc.kill(); } catch { } terms.delete(termId); }
 });
+
+// ---------- 后台服务(Strata / Hindsight) ----------
+const svcManager = services.createManager({ onEvent: s => send('svc:status', s) });
+
+ipcMain.handle('svc:get', () => svcManager.snapshot());
+ipcMain.handle('svc:start', (_e, which) => svcManager.start(which));
+ipcMain.handle('svc:stop', (_e, which) => {
+  // 停止守卫:有会话终端在跑就阻止,免得停引擎把任务停失败
+  if (terms.size > 0) return { ok: false, reason: 'sessions', count: terms.size };
+  return svcManager.stop(which).then(() => ({ ok: true }));
+});
+
+async function svcDetail(which) {
+  const fetchJson = async url => {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(2500) });
+      if (!res.ok) return { error: 'HTTP ' + res.status };
+      return await res.json();
+    } catch (err) { return { error: String((err && err.message) || err) }; }
+  };
+  if (which === 'strata') {
+    let logPath = '';
+    try { logPath = String((readJsonObj(services.STRATA_CFG) || {}).log || ''); } catch { }
+    return {
+      metrics: await fetchJson('http://127.0.0.1:8080/metrics'),
+      status: await fetchJson('http://127.0.0.1:8080/status'),
+      log: logPath ? services.readTail(logPath) : '',
+    };
+  }
+  return {
+    health: await fetchJson('http://127.0.0.1:8888/health'),
+    banks: await fetchJson('http://127.0.0.1:8888/v1/default/banks'),
+    log: services.readTail(path.join(services.HINDSIGHT_DIR, 'logs', 'server.log')),
+  };
+}
+ipcMain.handle('svc:detail', (_e, which) => svcDetail(which));
 
 // ---------- 会话列表 ----------
 function buildState() {
@@ -681,22 +718,42 @@ function createWindow() {
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
   });
-  // 有正在运行的会话时，关闭前确认
+  // 关闭流程:Strata 在跑 → 知情弹窗(停止引擎并关闭 / 取消);已停 → 直接关,顺带清 Hindsight 孤儿
   let reallyClose = false;
   win.on('close', e => {
     if (reallyClose) return;
+    const snap = svcManager.snapshot();
+    if (snap.strata.state === 'up') {
+      const r = dialog.showMessageBoxSync(win, {
+        type: 'question',
+        buttons: ['取消', '停止引擎并关闭'],
+        defaultId: 0,
+        cancelId: 0,
+        title: '确认关闭',
+        message: 'Strata 引擎正在运行。',
+        detail: terms.size > 0
+          ? `还有 ${terms.size} 个会话在运行，关闭应用会中断它们。`
+          : '停止引擎会连带停止 Hindsight。',
+      });
+      if (r === 0) { e.preventDefault(); return; }
+      // 关闭路径不受停止守卫阻挡:会话随应用一起关,这是知情选择
+      e.preventDefault();
+      svcManager.stop('strata').catch(() => { }).finally(() => { reallyClose = true; win.close(); });
+      return;
+    }
     if (terms.size > 0) {
       const r = dialog.showMessageBoxSync(win, {
-      type: 'question',
-      buttons: ['关闭', '取消'],
-      defaultId: 1,
-      cancelId: 1,
-      title: '确认关闭',
-      message: `还有 ${terms.size} 个会话在运行，关闭窗口会结束它们。`,
+        type: 'question',
+        buttons: ['关闭', '取消'],
+        defaultId: 1,
+        cancelId: 1,
+        title: '确认关闭',
+        message: `还有 ${terms.size} 个会话在运行，关闭窗口会结束它们。`,
         detail: '对话记录已经保存，之后可以在侧边栏里点开接着聊。',
       });
       if (r === 1) { e.preventDefault(); return; }
     }
+    if (snap.hindsight.state === 'up') svcManager.stop('hindsight').catch(() => { });
     // 速览窗里嵌着的专用 ego 窗口：先解开再关掉，别让它们跟着本窗口被硬销毁
     if (egoHelper.proc) {
       e.preventDefault();
@@ -714,6 +771,9 @@ app.whenReady().then(() => {
   pruneStatuslineCache();
   watchUsage();
   setInterval(() => send('usage:update', readUsage()), 60000);
+  // 启动序列不阻塞窗口:Strata 就绪后自动起 Hindsight;每 3s 刷新状态推给渲染层
+  svcManager.sequence().catch(() => { });
+  setInterval(() => { svcManager.refresh().catch(() => { }); }, 3000);
 });
 app.on('window-all-closed', () => {
   for (const t of terms.values()) { try { t.proc.kill(); } catch { } }

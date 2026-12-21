@@ -43,4 +43,9 @@ contextBridge.exposeInMainWorld('api', {
   pathForFile: f => { try { return webUtils.getPathForFile(f); } catch { return ''; } },
   onThemeUpdated: cb => ipcRenderer.on('theme:updated', (_e, dark) => cb(dark)),
   setOverlay: (color, symbolColor) => ipcRenderer.send('window:overlay', color, symbolColor),
+  svcGet: () => ipcRenderer.invoke('svc:get'),
+  svcStart: which => ipcRenderer.invoke('svc:start', which),
+  svcStop: which => ipcRenderer.invoke('svc:stop', which),
+  svcDetail: which => ipcRenderer.invoke('svc:detail', which),
+  onSvcStatus: cb => ipcRenderer.on('svc:status', (_e, s) => cb(s)),
 });

@@ -204,4 +204,4 @@ function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } =
   return { refresh, snapshot, sequence, start, stop };
 }
 
-module.exports = { SERVICES, parsePidFromNetstat, probeHealth, readTail, createManager };
+module.exports = { SERVICES, parsePidFromNetstat, probeHealth, readTail, createManager, STRATA_CFG, HINDSIGHT_DIR };
