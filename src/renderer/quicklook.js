@@ -109,7 +109,7 @@ async function qlOpenWeb(url) {
   if (!ql.items.includes(it)) { if (r.ok) api.qlClose(r.hwnd); return; } // 等待期间标签被关了
   it.loading = false;
   if (r.ok) { it.hwnd = r.hwnd; if (r.title) it.title = r.title; }
-  else it.error = { 'not-installed': '没找到 ego lite（Program Files\\Citro Labs\\ego lite）', 'launch-failed': '等了 15 秒没看到 ego 的新窗口', 'bad-url': '这不是网页地址' }[r.reason] || ('打开失败：' + (r.error || ''));
+  else it.error = { 'not-installed': '没找到 ego lite（项目内 ego-lite 目录或系统默认安装位置）', 'launch-failed': '等了 15 秒没看到 ego 的新窗口', 'bad-url': '这不是网页地址' }[r.reason] || ('打开失败：' + (r.error || ''));
   if (ql.activeId === it.id && panel.open) qlShowNative(it);
   else if (it.hwnd) api.qlShow(it.hwnd, false);
   qlRenderTabs();

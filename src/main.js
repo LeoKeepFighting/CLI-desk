@@ -584,10 +584,11 @@ function openUrl(url, target) {
   if (!/^https?:\/\//i.test(url)) return { ok: false };
   target = target || config.linkTarget || 'quicklook';
   // 速览窗由渲染进程负责（比如页面里 window.open 出来的链接）
-  if (target === 'quicklook' && process.platform === 'win32' && fs.existsSync(EGO_EXE)) { send('ql:openUrl', url); return { ok: true, via: 'quicklook' }; }
-  if (target !== 'system' && process.platform === 'win32' && fs.existsSync(EGO_EXE)) {
+  const exe = egoExe();
+  if (target === 'quicklook' && process.platform === 'win32' && exe) { send('ql:openUrl', url); return { ok: true, via: 'quicklook' }; }
+  if (target !== 'system' && process.platform === 'win32' && exe) {
     try {
-      const p = spawn(EGO_EXE, [url], { detached: true, stdio: 'ignore' });
+      const p = spawn(exe, [url], { detached: true, stdio: 'ignore' });
       p.on('error', () => shell.openExternal(url));
       p.unref();
       return { ok: true, via: 'ego' };
@@ -603,7 +604,22 @@ ipcMain.handle('link:openInEgo', (_e, url) => openUrl(url, 'ego'));
 // 每个网页链接用 ego 的 --app 模式开一个专用窗口（没有标签栏 / 工具栏），嵌成本窗口的子窗口。
 // 跟随由助手自己完成：它每 4ms 看一次本窗口的客户区，按锚点（离右 / 上 / 下边的距离 + 宽度）摆放。
 // 用户自己原来的 ego 窗口一律不碰。
-const EGO_EXE = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Citro Labs', 'ego lite', 'Application', 'ego.exe');
+// ego lite 的安装位置，按顺序找：
+// ① 本项目内置的 ego-lite 目录（推荐：浏览器本体放 E:\Project\01-apps\CLI-desk\ego-lite）
+// ② 系统默认安装位置（所有用户 Program Files / 当前用户 AppData）
+const EGO_DIRS = [
+  path.join(__dirname, '..', 'ego-lite'),
+  path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Citro Labs', 'ego lite'),
+  path.join(process.env.LOCALAPPDATA || '', 'Citro Labs', 'ego lite'),
+];
+const egoExe = () => {
+  for (const d of EGO_DIRS) {
+    if (!d) continue;
+    const p = path.join(d, 'Application', 'ego.exe');
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+};
 const egoHelper = {
   proc: null, seq: 0, wait: new Map(), buf: '',
   start() {
@@ -649,13 +665,14 @@ const cleanTitle = t => String(t || '').replace(/[\u200b-\u200f\u2060-\u2064\ufe
 const hostHwnd = () => win.getNativeWindowHandle().readBigUInt64LE(0).toString();
 const physical = n => Math.round(n * screen.getDisplayMatching(win.getBounds()).scaleFactor * win.webContents.getZoomFactor());
 
-ipcMain.handle('ql:status', () => ({ supported: process.platform === 'win32', installed: fs.existsSync(EGO_EXE) }));
+ipcMain.handle('ql:status', () => ({ supported: process.platform === 'win32', installed: !!egoExe() }));
 ipcMain.handle('ql:openWeb', async (_e, url) => {
   if (process.platform !== 'win32') return { ok: false, reason: 'unsupported' };
-  if (!fs.existsSync(EGO_EXE)) return { ok: false, reason: 'not-installed' };
+  const exe = egoExe();
+  if (!exe) return { ok: false, reason: 'not-installed' };
   url = String(url || '');
   if (!/^https?:\/\//i.test(url)) return { ok: false, reason: 'bad-url' };
-  const r = await egoHelper.call('open', [EGO_EXE, '--app="' + url.replace(/"/g, '%22') + '"'], 20000);
+  const r = await egoHelper.call('open', [exe, '--app="' + url.replace(/"/g, '%22') + '"'], 20000);
   if (!r.ok || !r.data) return { ok: false, reason: 'launch-failed', error: r.error };
   const a = await egoHelper.call('attach', [r.data.hwnd, hostHwnd()]);
   if (!a.ok) return { ok: false, reason: 'error', error: a.error };
