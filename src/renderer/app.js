@@ -480,9 +480,9 @@ function renderHome() {
 
 $('#home').addEventListener('click', e => {
   const n = e.target.closest('[data-hnew]');
-  if (n) { const g = findProject(n.dataset.hnew); if (g) newSessionIn(g.cwd, g.key); return; }
+  if (n) { if (svcView) openServiceView(null); if (gateSvc()) { const g = findProject(n.dataset.hnew); if (g) newSessionIn(g.cwd, g.key); } return; }
   const o = e.target.closest('[data-hopen]');
-  if (o) { openSession(o.dataset.hopen, o.dataset.key); return; }
+  if (o) { if (svcView) openServiceView(null); if (gateSvc()) openSession(o.dataset.hopen, o.dataset.key); return; }
   if (e.target.closest('#home-pick')) pickFolderAndStart();
 });
 
@@ -566,7 +566,8 @@ function createTab({ sessionId, cwd, key, title, isNew }) {
     e.preventDefault();
     e.stopPropagation();
     if (term.hasSelection()) { api.writeClipboard(term.getSelection()); term.clearSelection(); }
-    else pasteInto(tab);
+    // 无选中时不再自己粘贴：Claude Code 开启了鼠标跟踪，右键的鼠标事件
+    // 会直接发给它，它自带"右键粘贴"。这里再粘一次就会出现两份。
   });
   wrap.addEventListener('dragover', e => {
     if (![...e.dataTransfer.types].includes('Files')) return;
@@ -693,11 +694,19 @@ function handleKey(tab, e) {
     return false;
   }
   if (e.ctrlKey && !e.altKey && (k === 'v' || k === 'V')) {
+    // 必须 preventDefault：否则浏览器还会发原生 paste 事件，
+    // xterm 自带的 paste 监听会把剪贴板内容再写一遍，导致粘贴出两份
+    e.preventDefault();
     pasteInto(tab);
     return false;
   }
   if (e.shiftKey && !e.ctrlKey && !e.altKey && k === 'Enter') {
     if (tab.alive) api.write(tab.termId, '\x1b\r'); // Claude Code 把 ESC+回车 当作换行
+    return false;
+  }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && k === 'Enter') {
+    // Ctrl+Enter 也当换行（很多人习惯按这个），同样发 ESC+回车
+    if (tab.alive) api.write(tab.termId, '\x1b\r');
     return false;
   }
   if (e.ctrlKey && e.shiftKey && (k === 'W' || k === 'w')) {
@@ -1173,15 +1182,18 @@ $('#tree').addEventListener('click', e => {
   const less = e.target.closest('[data-less]');
   if (less) { expandedMore.delete(less.dataset.less); renderTree(); return; }
   const add = e.target.closest('[data-add]');
-  if (add) { e.stopPropagation(); const g = findProject(add.dataset.add); if (g) newSessionIn(g.cwd, g.key); return; }
+  if (add) { e.stopPropagation(); if (svcView) openServiceView(null); if (gateSvc()) { const g = findProject(add.dataset.add); if (g) newSessionIn(g.cwd, g.key); } return; }
   const pm = e.target.closest('[data-pmore]');
   if (pm) { e.stopPropagation(); const r = pm.getBoundingClientRect(); projectMenu(r.left, r.bottom + 4, pm.dataset.pmore); return; }
   const more = e.target.closest('[data-more]');
   if (more) { expandedMore.add(more.dataset.more); renderTree(); return; }
   const sess = e.target.closest('.sess');
   if (sess) {
-    const t = tabForSession(sess.dataset.sid);
-    if (t) activate(t.termId); else openSession(sess.dataset.sid, sess.dataset.key);
+    if (svcView) openServiceView(null);
+    if (gateSvc()) {
+      const t = tabForSession(sess.dataset.sid);
+      if (t) activate(t.termId); else openSession(sess.dataset.sid, sess.dataset.key);
+    }
     return;
   }
   const row = e.target.closest('.proj-row');
@@ -1205,7 +1217,7 @@ $('#tree').addEventListener('contextmenu', e => {
 
 $('#search').addEventListener('input', e => { search = e.target.value; renderTree(); });
 $('#search').addEventListener('keydown', e => { if (e.key === 'Escape') { e.target.value = ''; search = ''; renderTree(); } });
-$('#btn-new').onclick = newChatMenu;
+$('#btn-new').onclick = () => { if (svcView) openServiceView(null); if (gateSvc()) newChatMenu(); };
 $('#btn-archive').onclick = () => setSideView('archive');
 $('.wordmark').addEventListener('dblclick', goHome);
 function setCollapsed(v) {
@@ -1272,3 +1284,143 @@ api.onSessionsUpdate(applyState);
   // 每分钟刷新一次"x 分钟前"和问候语
   setInterval(() => { renderTree(); if (!activeId) renderHome(); }, 60000);
 })();
+
+// ================= 服务(Strata / Hindsight) =================
+let svcState = null;
+let svcView = null; // null | 'strata' | 'hindsight'
+let svcPollTimer = null;
+
+function svcReady() { return !!(svcState && svcState.gateReady); }
+function gateSvc() {
+  if (svcReady()) return true;
+  toast((svcState && svcState.gateReason) || '服务启动中');
+  return false;
+}
+
+const SVC_DOT = { up: 'green', starting: 'yellow', down: 'red', error: 'red', unknown: 'gray' };
+const SVC_LABEL = { up: '运行中', starting: '启动中', down: '已停止', error: '失败', unknown: '异常' };
+
+function renderSvcNav() {
+  const nav = $('#svc-nav');
+  if (!nav) return;
+  nav.innerHTML = ['strata', 'hindsight'].map(which => {
+    const st = svcState ? svcState[which] : { state: 'unknown' };
+    const name = which === 'strata' ? 'Strata' : 'Hindsight';
+    return `<div class="svc-row${svcView === which ? ' active' : ''}" data-svc="${which}" title="查看 ${name} 状态">
+      <span class="svc-dot ${SVC_DOT[st.state] || 'gray'}"></span>
+      <span class="svc-name">${name}</span>
+      <span class="svc-state">${SVC_LABEL[st.state] || st.state}</span>
+    </div>`;
+  }).join('');
+}
+
+function applySvcGate() {
+  const ready = svcReady();
+  const reason = (svcState && svcState.gateReason) || '服务启动中';
+  const btn = $('#btn-new');
+  if (btn) { btn.disabled = !ready; btn.title = ready ? '' : reason; }
+  document.querySelectorAll('.proj-chip').forEach(b => { b.disabled = !ready; b.title = ready ? '' : reason; });
+  document.querySelectorAll('#tree .sess').forEach(el => el.classList.toggle('svc-blocked', !ready));
+}
+
+function syncStage() {
+  const view = $('#svc-view');
+  if (svcView) {
+    view.classList.remove('hidden');
+    $('#home').classList.add('hidden');
+    $('#terms').classList.add('hidden');
+    return;
+  }
+  view.classList.add('hidden');
+  renderHome();
+  $('#terms').classList.toggle('hidden', !tabs.get(activeId));
+}
+
+function openServiceView(which) {
+  svcView = which;
+  renderSvcNav();
+  syncStage();
+  if (svcPollTimer) { clearInterval(svcPollTimer); svcPollTimer = null; }
+  if (which) { svcPoll(); svcPollTimer = setInterval(svcPoll, 2000); }
+}
+
+const fmtGB = b => (b / 1e9).toFixed(1);
+const fmtClock = ts => { const t = new Date(ts * 1000); return [t.getHours(), t.getMinutes(), t.getSeconds()].map(n => String(n).padStart(0, '0')).join(':'); };
+const svcTile = (label, value, sub) => `<div class="svc-tile"><div class="svc-tile-label">${label}</div><div class="svc-tile-value">${value}</div>${sub ? `<div class="svc-tile-sub">${sub}</div>` : ''}</div>`;
+
+function strataPanelHTML(d) {
+  const head = `<div class="svc-head"><span class="svc-title">Strata</span>
+    <span class="svc-sub">${esc((d.metrics && d.metrics.engine && d.metrics.engine.model) || '')}</span>
+    <button class="btn btn-secondary" data-svc-start="strata">启动</button>
+    <button class="btn btn-secondary" data-svc-stop="strata">停止</button></div>`;
+  if (!d.metrics || d.metrics.error) return head + `<div class="svc-log">${esc((d.metrics && d.metrics.error) || '服务未运行')}</div>`;
+  const m = d.metrics, live = m.live || {}, hw = m.hardware || {}, eng = m.engine || {};
+  const state = `<div class="svc-sub">${esc(live.state || '')}${live.phase ? ' · ' + esc(live.phase) : ''}${live.queued ? ' · 排队 ' + live.queued : ''}</div>`;
+  const grid = `<div class="svc-grid">
+    ${svcTile('速度', live.tok_s != null ? live.tok_s.toFixed(0) + ' t/s' : '—', '均值 ' + (live.tok_s_mean != null ? live.tok_s_mean.toFixed(0) : '—'))}
+    ${svcTile('GPU 负载', (hw.gpu_util != null ? hw.gpu_util : '—') + '%', esc((m.hardware_static && m.hardware_static.gpu_name) || ''))}
+    ${svcTile('显存', fmtGB(hw.gpu_mem_used) + ' / ' + fmtGB(hw.gpu_mem_total) + ' GB', '')}
+    ${svcTile('温度', (hw.gpu_temp != null ? hw.gpu_temp : '—') + ' °C', '')}
+    ${svcTile('功耗', (hw.gpu_power != null ? Math.round(hw.gpu_power) : '—') + ' W', '上限 ' + Math.round(hw.gpu_power_limit || 0) + ' W')}
+    ${svcTile('内存', fmtGB(hw.ram_used) + ' / ' + fmtGB(hw.ram_total) + ' GB', '')}
+    ${svcTile('磁盘读', (hw.disk_read_mb != null ? hw.disk_read_mb.toFixed(1) : '—') + ' MB/s', '')}
+    ${svcTile('Context fill', live.prompt_total != null ? Math.round(live.prompt_total / 1000) + 'K / ' + Math.round((eng.max_context || 0) / 1000) + 'K' : '—', '')}
+    ${svcTile('VRAM 专家', (eng.expert_slots != null ? eng.expert_slots : '—') + ' / ' + (eng.experts || '—'), '')}
+  </div>`;
+  const reqs = Object.values(m.requests || {}).slice(0, 12);
+  const table = reqs.length ? `<table class="svc-table"><thead><tr><th>时间</th><th>状态</th><th>Prompt</th><th>复用</th><th>输出</th><th>t/s</th><th>时长</th></tr></thead><tbody>
+    ${reqs.map(r => `<tr><td>${fmtClock(r.time)}</td><td>${esc(r.finish || '')}</td><td>${r.prompt_tokens != null ? r.prompt_tokens : ''}</td><td>${r.reused != null ? r.reused : ''}</td><td>${r.output_tokens != null ? r.output_tokens : ''}</td><td>${r.decode_tok_s != null ? r.decode_tok_s.toFixed(1) : ''}</td><td>${r.duration_s != null ? r.duration_s.toFixed(1) + 's' : ''}</td></tr>`).join('')}
+  </tbody></table>` : '';
+  return head + state + grid + table + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
+}
+
+function hindsightPanelHTML(d) {
+  const head = `<div class="svc-head"><span class="svc-title">Hindsight</span><span class="svc-sub">记忆服务</span>
+    <button class="btn btn-secondary" data-svc-start="hindsight">启动</button>
+    <button class="btn btn-secondary" data-svc-stop="hindsight">停止</button></div>`;
+  if (!d.health || d.health.error) return head + `<div class="svc-log">${esc((d.health && d.health.error) || '服务未运行')}</div>`;
+  const h = d.health;
+  const grid = `<div class="svc-grid">
+    ${svcTile('状态', h.status === 'healthy' ? '健康' : esc(h.status || ''), '数据库 ' + esc(h.database || ''))}
+    ${svcTile('连接池占用', (h.db_pool_in_use != null ? h.db_pool_in_use : '—') + ' / ' + (h.db_pool_max || '—'), '空闲 ' + (h.db_pool_idle != null ? h.db_pool_idle : '—'))}
+  </div>`;
+  const list = Array.isArray(d.banks) ? d.banks : (d.banks && Array.isArray(d.banks.banks) ? d.banks.banks : null);
+  const banks = list && list.length
+    ? `<table class="svc-table"><thead><tr><th>记忆库</th></tr></thead><tbody>${list.map(b => `<tr><td>${esc(b.name || b.id || b)}</td></tr>`).join('')}</tbody></table>`
+    : '';
+  return head + grid + banks + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
+}
+
+function bindSvcButtons() {
+  document.querySelectorAll('[data-svc-stop]').forEach(b => { b.onclick = async () => {
+    const r = await api.svcStop(b.dataset.svcStop);
+    if (r && r.ok === false && r.reason === 'sessions') toast(`${r.count} 个会话正在运行,请先关闭会话`);
+    else toast(r && r.ok ? '已停止' : '停止失败');
+    svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
+  }; });
+  document.querySelectorAll('[data-svc-start]').forEach(b => { b.onclick = async () => {
+    toast('启动中,模型加载可能需要一两分钟…');
+    await api.svcStart(b.dataset.svcStart);
+    svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
+  }; });
+}
+
+async function svcPoll() {
+  const which = svcView;
+  if (!which) return;
+  const d = await api.svcDetail(which);
+  if (svcView !== which) return;
+  $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : hindsightPanelHTML(d);
+  bindSvcButtons();
+}
+
+$('#svc-nav').addEventListener('click', e => {
+  const row = e.target.closest('.svc-row');
+  if (!row) return;
+  const which = row.dataset.svc;
+  openServiceView(svcView === which ? null : which);
+});
+
+renderSvcNav();
+api.svcGet().then(s => { svcState = s; renderSvcNav(); applySvcGate(); });
+api.onSvcStatus(s => { svcState = s; renderSvcNav(); applySvcGate(); });

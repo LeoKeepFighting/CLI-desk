@@ -704,3 +704,30 @@ body.col-resizing iframe { pointer-events: none; }
 .ql-section .ql-recent-head { margin-top: 0; margin-bottom: 4px; }
 .ql-recent-item em { margin-left: auto; font-style: normal; font-size: 11.5px; color: var(--text-4); flex-shrink: 0; padding-left: 10px; }
 .ql-empty { font-size: 12.5px; color: var(--text-4); padding: 6px 10px; line-height: 1.6; }
+
+/* ---------- 服务面板(Strata / Hindsight) ---------- */
+#svc-nav { display: flex; flex-direction: column; gap: 2px; padding: 2px 8px 8px; }
+.svc-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: var(--text-2); }
+.svc-row:hover { background: var(--hover-soft); }
+.svc-row.active { background: var(--selected); }
+.svc-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-4); }
+.svc-dot.green { background: #2e9e5b; }
+.svc-dot.yellow { background: #d9a514; }
+.svc-dot.red { background: var(--danger); }
+.svc-name { flex: 1; }
+.svc-state { font-size: 11px; color: var(--text-4); }
+#svc-view { height: 100%; overflow: auto; padding: 20px 28px; }
+.svc-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.svc-title { font-size: 16px; font-weight: 600; color: var(--text-1); }
+.svc-sub { flex: 1; font-size: 12.5px; color: var(--text-3); }
+.svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 16px; }
+.svc-tile { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); }
+.svc-tile-label { font-size: 11px; color: var(--text-4); margin-bottom: 4px; }
+.svc-tile-value { font-size: 15px; font-weight: 600; color: var(--text-1); }
+.svc-tile-sub { font-size: 11px; color: var(--text-4); margin-top: 2px; }
+.svc-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 16px; }
+.svc-table th, .svc-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); color: var(--text-2); }
+.svc-table th { font-weight: 500; color: var(--text-4); }
+.svc-log { background: var(--hover-soft); border-radius: 10px; padding: 10px 12px; font-size: 11px; color: var(--text-3); max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+.svc-blocked { opacity: 0.45; cursor: not-allowed; }
+.new-chat:disabled, .proj-chip:disabled { opacity: 0.45; cursor: not-allowed; }
