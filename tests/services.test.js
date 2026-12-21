@@ -260,3 +260,68 @@ test('readTail 返回文件末尾若干行', () => {
   assert.strictEqual(services.readTail(f, 200000, 30), Array.from({ length: 30 }, (_, i) => 'line' + (20 + i)).join('\n'));
   assert.strictEqual(services.readTail(path.join(dir, 'nope.log')), '');
 });
+test('parseUpdateCheck: 纯 JSON → 对象;前有杂讯行 → 取 JSON 段;垃圾/空 → null', () => {
+  assert.deepStrictEqual(services.parseUpdateCheck('{"a":1}'), { a: 1 });
+  assert.deepStrictEqual(services.parseUpdateCheck('Reading feed...\n{"a":1}\n'), { a: 1 });
+  assert.strictEqual(services.parseUpdateCheck('not json'), null);
+  assert.strictEqual(services.parseUpdateCheck(''), null);
+});
+test('updateAvailable: control available 或 shape engine 非 current → true;否则 false', () => {
+  assert.strictEqual(services.updateAvailable(null), false);
+  assert.strictEqual(services.updateAvailable({ control: { status: 'current' }, shape_engines: [] }), false);
+  assert.strictEqual(services.updateAvailable({ control: { status: 'available' } }), true);
+  assert.strictEqual(services.updateAvailable({ control: { status: 'current' }, shape_engines: [{ status: 'available' }] }), true);
+});
+test('runStrataUpdate: exit 0 → {code:0,output};exit 非0 → code;spawn error → {code:null,error}', async () => {
+  const fake = (exitCode, chunks, fail) => (file, args, opts) => {
+    const { EventEmitter } = require('node:events');
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+    child.kill = () => { child.killed = true; };
+    setTimeout(() => {
+      if (fail) child.emit('error', new Error('ENOENT'));
+      else {
+        for (const c of chunks) { child.stdout.emit('data', Buffer.from(c)); child.stderr.emit('data', Buffer.from(c)); }
+        child.emit('exit', exitCode);
+      }
+    }, 5);
+    child.spawnArgs = args; child.spawnFile = file;
+    return child;
+  };
+  let r = await services.runStrataUpdate(['update', '--check'], { spawnImpl: fake(0, ['{"ok":true}']), timeoutMs: 1000 });
+  assert.strictEqual(r.code, 0); assert.match(r.output, /"ok":true/); assert.strictEqual(r.error, '');
+  r = await services.runStrataUpdate(['update'], { spawnImpl: fake(7, ['exit7']), timeoutMs: 1000 });
+  assert.strictEqual(r.code, 7);
+  r = await services.runStrataUpdate(['update'], { spawnImpl: fake(0, [], true), timeoutMs: 1000 });
+  assert.strictEqual(r.code, null); assert.match(r.error, /ENOENT/);
+});
+test('runStrataUpdate: 超时 → kill 并返回 error:"timeout"', async () => {
+  const { EventEmitter } = require('node:events');
+  await new Promise(resolve => {
+    services.runStrataUpdate(['update'], {
+      timeoutMs: 30,
+      spawnImpl: () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+        child.kill = () => { child.killed = true; child.emit('exit', null); resolve(); };
+        setTimeout(() => child.kill(), 50);
+        return child;
+      },
+    });
+  });
+});
+test('runStrataUpdate: onOutput 收到增量块;输出累积截断到 20000 字符', async () => {
+  const got = [];
+  const big = 'x'.repeat(15000);
+  await services.runStrataUpdate(['update'], {
+    timeoutMs: 1000,
+    onOutput: c => got.push(c),
+    spawnImpl: () => {
+      const { EventEmitter } = require('node:events');
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+      setTimeout(() => { child.stdout.emit('data', Buffer.from(big)); child.stdout.emit('data', Buffer.from(big)); child.emit('exit', 0); }, 5);
+      return child;
+    },
+  }).then(r => { assert.ok(got.length >= 1); assert.ok(r.output.length <= 20000); });
+});

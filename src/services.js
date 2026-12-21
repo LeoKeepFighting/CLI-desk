@@ -320,4 +320,45 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
 const strataActive = snap => snap.strata.state !== 'down';
 const hindsightOrphan = snap => snap.strata.state === 'down' && snap.hindsight.state !== 'down';
 
-module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR };
+// ---------- Strata 更新(手动检查/执行,面板按钮触发) ----------
+const STRATA_CLI = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\bin\\strata.cmd';
+// --output json 的 stdout 可能夹杂讯行:从第一个 { 起解析,失败返回 null
+function parseUpdateCheck(text) {
+  const s = String(text || '');
+  const i = s.indexOf('{');
+  if (i < 0) return null;
+  try { const v = JSON.parse(s.slice(i)); return v && typeof v === 'object' ? v : null; } catch { return null; }
+}
+// 有无可用更新:Control 可更新,或任一模型引擎不是 current
+function updateAvailable(check) {
+  if (!check || typeof check !== 'object') return false;
+  if (check.control && check.control.status === 'available') return true;
+  return Array.isArray(check.shape_engines) && check.shape_engines.some(e => e && e.status !== 'current');
+}
+// 跑 strata update <args>:cmd.exe /c strata.cmd;收集 stdout+stderr;超时 kill。
+// 返回 { code, output, error };spawn 失败/超时 code 为 null,error 有值。
+function runStrataUpdate(args, { spawnImpl, env, timeoutMs = 90000, onOutput } = {}) {
+  return new Promise(resolve => {
+    let child, out = '', done = false, timer = null;
+    const finish = (code, error) => {
+      if (done) return; done = true;
+      if (timer) clearTimeout(timer);
+      resolve({ code, output: out.slice(-20000), error: error || '' });
+    };
+    try {
+      const doSpawn = spawnImpl || ((file, a, opts) => cpSpawn(file, a, opts));
+      child = doSpawn('cmd.exe', ['/c', STRATA_CLI, ...args], {
+        windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, ...(env || {}) },
+      });
+    } catch (err) { finish(null, String((err && err.message) || err)); return; }
+    const onData = d => { const s = String(d); out += s; if (onOutput) try { onOutput(s); } catch { } };
+    child.stdout && child.stdout.on('data', onData);
+    child.stderr && child.stderr.on('data', onData);
+    child.on('error', err => finish(null, String((err && err.message) || err)));
+    child.on('exit', code => finish(code, ''));
+    timer = setTimeout(() => { try { child.kill(); } catch { } finish(null, 'timeout'); }, timeoutMs);
+  });
+}
+
+module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, STRATA_CLI, parseUpdateCheck, updateAvailable, runStrataUpdate };
