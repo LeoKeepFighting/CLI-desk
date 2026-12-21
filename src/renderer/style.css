@@ -518,8 +518,8 @@ kbd {
 #tabbar { -webkit-app-region: drag; }
 
 /* ---------- Clash 状态栏（侧边栏，项目列表下方、引擎状态上方） ---------- */
-#clash-bar { display: flex; align-items: center; gap: 7px; margin: 4px 12px 2px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); cursor: pointer; font-size: 12px; flex-shrink: 0; transition: background var(--dur-base), border-color var(--dur-base); }
-#clash-bar:hover { background: var(--hover-soft); border-color: var(--text-4); }
+#clash-bar { display: flex; align-items: center; gap: 7px; padding: 6px 14px 6px 16px; border-top: 1px solid var(--border); cursor: pointer; font-size: 12px; flex-shrink: 0; transition: background var(--dur-base); }
+#clash-bar:hover { background: var(--hover-soft); }
 .clash-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .clash-dot.green { background: #2e9e5b; }
 .clash-dot.yellow { background: #d9a514; }
