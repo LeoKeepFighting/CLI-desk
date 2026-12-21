@@ -330,16 +330,6 @@ async function svcDetail(which) {
       log: logPath ? services.readTail(logPath) : '',
     };
   }
-  if (which === 'clash') {
-    const snap = svcManager.snapshot().clash;
-    return {
-      port: services.CLASH.port,
-      exe: services.CLASH_EXE,
-      state: snap.state,
-      // 注入状态按"当前有没有会话终端"给个概览:新会话生效,已开的会话不追溯
-      injected: snap.state === 'up',
-    };
-  }
   return {
     health: await fetchJson('http://127.0.0.1:8888/health'),
     banks: await fetchJson('http://127.0.0.1:8888/v1/default/banks'),
@@ -359,6 +349,14 @@ ipcMain.handle('svc:metrics', async () => {
 // ---------- Clash(mihomo 命名管道 API) ----------
 const clashApi = require('./clash-api').createClashApi();
 ipcMain.handle('clash:api', (_e, method, p, body) => clashApi.request(method, p, body));
+// 已启动时点击状态栏 → 重新拉起 Verge 单实例,把主窗口唤到前面
+ipcMain.handle('clash:open', () => {
+  try {
+    const p = spawn(services.CLASH_EXE, [], { detached: true, stdio: 'ignore' });
+    p.unref();
+    return { ok: true };
+  } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+});
 
 // ---------- 会话列表 ----------
 function buildState() {

@@ -517,6 +517,19 @@ kbd {
 .crumb-title { color: var(--text-1); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tabbar { -webkit-app-region: drag; }
 
+/* ---------- Clash 状态栏（侧边栏，项目列表下方、引擎状态上方） ---------- */
+#clash-bar { display: flex; align-items: center; gap: 7px; margin: 4px 12px 2px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); cursor: pointer; font-size: 12px; flex-shrink: 0; transition: background var(--dur-base), border-color var(--dur-base); }
+#clash-bar:hover { background: var(--hover-soft); border-color: var(--text-4); }
+.clash-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.clash-dot.green { background: #2e9e5b; }
+.clash-dot.yellow { background: #d9a514; }
+.clash-dot.red { background: var(--danger); }
+.clash-label { flex: 1; min-width: 0; color: var(--text-2); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clash-delay { font-size: 11px; color: var(--text-4); font-variant-numeric: tabular-nums; flex: none; }
+.clash-delay.ok { color: #2e9e5b; }
+.clash-delay.mid { color: #d9a514; }
+.clash-delay.bad { color: var(--danger); }
+
 /* ---------- 引擎状态（侧边栏底部，2×2 小卡） ---------- */
 #usage { padding: 7px 14px 8px 16px; border-top: 1px solid var(--border); flex-shrink: 0; transition: opacity var(--dur-base); }
 .mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
@@ -722,23 +735,5 @@ body.col-resizing iframe { pointer-events: none; }
 .svc-table th, .svc-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); color: var(--text-2); }
 .svc-table th { font-weight: 500; color: var(--text-4); }
 .svc-log { background: var(--hover-soft); border-radius: 10px; padding: 10px 12px; font-size: 11px; color: var(--text-3); max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
-/* Clash 管理(仿 Clash Verge 卡片风):工具条 / 分段模式 / 搜索 / 组卡片 / 节点格 */
-.svc-clash-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
-.svc-seg { display: inline-flex; border: 1px solid var(--border); background: var(--surface-2); border-radius: 9px; padding: 2px; gap: 2px; flex-shrink: 0; }
-.svc-seg-btn { border: 0; background: transparent; color: var(--text-3); border-radius: 7px; padding: 4px 14px; font-size: 12px; cursor: pointer; white-space: nowrap; }
-.svc-seg-btn:hover { color: var(--text-1); }
-.svc-seg-btn.active { background: var(--brand); color: #fff; font-weight: 600; }
-.svc-search { flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-1); border-radius: 9px; padding: 6px 12px; font-size: 12px; outline: none; }
-.svc-search:focus { border-color: var(--brand); }
-.svc-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); margin-bottom: 10px; overflow: hidden; }
-.svc-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 13px; border-bottom: 1px solid var(--border); }
-.svc-card-title { font-size: 13px; font-weight: 600; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc-badge { font-size: 11px; color: var(--text-3); background: var(--hover-soft); border-radius: 999px; padding: 2px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; font-variant-numeric: tabular-nums; }
-.svc-card-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; padding: 10px 12px; }
-.svc-node { border: 1px solid var(--border); background: transparent; color: var(--text-2); border-radius: 8px; padding: 5px 9px; font-size: 11.5px; cursor: pointer; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.svc-node:hover { background: var(--hover-soft); color: var(--text-1); }
-.svc-node.active { border-color: var(--brand); background: var(--brand); color: #fff; font-weight: 600; }
-.svc-conns-body { padding: 4px 13px 10px; }
-.svc-conns-table { margin: 6px 0 0; }
 .svc-blocked { opacity: 0.45; cursor: not-allowed; }
 .new-chat:disabled, .proj-chip:disabled { opacity: 0.45; cursor: not-allowed; }

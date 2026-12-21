@@ -51,4 +51,5 @@ contextBridge.exposeInMainWorld('api', {
   onSvcStatus: cb => ipcRenderer.on('svc:status', (_e, s) => cb(s)),
   // Clash(mihomo 命名管道 API):切节点/切模式/看连接
   clashApi: (method, p, body) => ipcRenderer.invoke('clash:api', method, p, body),
+  clashOpen: () => ipcRenderer.invoke('clash:open'),
 });

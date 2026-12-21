@@ -1280,9 +1280,9 @@ const SVC_LABEL = { up: '运行中', starting: '启动中', down: '已停止', e
 function renderSvcNav() {
   const nav = $('#svc-nav');
   if (!nav) return;
-  nav.innerHTML = ['strata', 'hindsight', 'clash'].map(which => {
+  nav.innerHTML = ['strata', 'hindsight'].map(which => {
     const st = svcState ? svcState[which] : { state: 'unknown' };
-    const name = which === 'strata' ? 'Strata' : which === 'hindsight' ? 'Hindsight' : 'Clash';
+    const name = which === 'strata' ? 'Strata' : 'Hindsight';
     return `<div class="svc-row${svcView === which ? ' active' : ''}" data-svc="${which}" title="查看 ${name} 状态">
       <span class="svc-dot ${SVC_DOT[st.state] || 'gray'}"></span>
       <span class="svc-name">${name}</span>
@@ -1367,137 +1367,83 @@ function hindsightPanelHTML(d) {
   return head + grid + banks + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
-// ---- Clash 管理面板(节点/模式/连接/流量,走 mihomo 命名管道 API)----
-let clashData = { configs: null, proxies: null, connections: null, error: '' };
-let clashFilter = '';
-let clashTrafficPrev = null; // {t, dl, ul} 算速率
+// ---- Clash 状态栏(侧边栏,项目列表下方)----
+// 未启动 → 显示"Clash 服务未启动",点击启动;已启动 → 显示当前选择的主组节点+延迟(每5s实测),点击打开 Verge 主界面。
+let clashMini = { group: null, node: null, delay: null, err: '' };
 
-async function refreshClashData() {
-  try {
-    const [cfg, px, conn] = await Promise.all([
-      api.clashApi('GET', '/configs'),
-      api.clashApi('GET', '/proxies'),
-      api.clashApi('GET', '/connections'),
-    ]);
-    clashData = {
-      configs: cfg.ok ? cfg.data : null,
-      proxies: px.ok ? px.data : null,
-      connections: conn.ok ? conn.data : null,
-      error: (!cfg.ok && !px.ok) ? (cfg.error || px.error || '') : '',
-    };
-  } catch (e) {
-    clashData = { configs: null, proxies: null, connections: null, error: String((e && e.message) || e) };
-  }
+// 主组启发式:名字含"节点选择"/"PROXY"的选择组优先,否则第一个 Selector 组
+function pickMainGroup(proxies) {
+  const GROUP_TYPES = ['Selector', 'URLTest', 'Fallback', 'LoadBalance'];
+  const groups = Object.entries(proxies || {}).filter(([, p]) => GROUP_TYPES.includes(p.type));
+  return (groups.find(([n]) => /节点选择|^PROXY$/i.test(n)) || groups.find(([n]) => /选择/.test(n)) || groups.find(([, p]) => p.type === 'Selector') || groups[0] || [null, null])[0];
 }
 
-const fmtBytes = b => {
-  if (b == null) return '—';
-  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let i = 0, v = b;
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return (i === 0 ? v : v.toFixed(1)) + ' ' + u[i];
-};
-const CLASH_MODES = { rule: '规则', global: '全局', direct: '直连' };
-const CLASH_GROUP_TYPES = ['Selector', 'URLTest', 'Fallback', 'LoadBalance'];
-
-function clashGroupsHTML() {
-  const all = (clashData.proxies && clashData.proxies.proxies) || null;
-  if (!all) return `<div class="svc-log">${esc(clashData.error || '连不上 mihomo 管道(Clash Verge 在跑吗?)')}</div>`;
-  const groups = Object.entries(all).filter(([, p]) => CLASH_GROUP_TYPES.includes(p.type));
-  if (!groups.length) return '<div class="svc-log">没有代理组</div>';
-  const f = clashFilter.trim().toLowerCase();
-  const html = groups.map(([name, g]) => {
-    const nodes = (g.all || []).map(n => (typeof n === 'string' ? n : n.name)).filter(Boolean);
-    const shown = f ? nodes.filter(n => n.toLowerCase().includes(f)) : nodes;
-    if (f && !shown.length) return '';
-    return `<div class="svc-card">
-      <div class="svc-card-head"><span class="svc-card-title">${esc(name)}</span><span class="svc-badge" title="当前节点">当前 ${esc(g.now || '—')}</span></div>
-      <div class="svc-card-body">${shown.map(n => `<button class="svc-node${g.now === n ? ' active' : ''}" data-clash-group="${esc(name)}" data-clash-node="${esc(n)}" title="${esc(n)}">${esc(n)}</button>`).join('')}</div>
-    </div>`;
-  }).join('');
-  return html || `<div class="svc-log">没有匹配「${esc(clashFilter)}」的节点</div>`;
-}
-
-function clashConnsHTML() {
-  const c = clashData.connections;
-  if (!c) return '';
-  const now = Date.now();
-  let rate = '';
-  if (clashTrafficPrev) {
-    const dt = (now - clashTrafficPrev.t) / 1000;
-    if (dt > 0.5) {
-      const dl = ((c.downloadTotal || 0) - clashTrafficPrev.dl) / dt;
-      const ul = ((c.uploadTotal || 0) - clashTrafficPrev.ul) / dt;
-      rate = ` ↓${fmtBytes(dl)}/s ↑${fmtBytes(ul)}/s`;
-    }
-  }
-  clashTrafficPrev = { t: now, dl: c.downloadTotal || 0, ul: c.uploadTotal || 0 };
-  const total = (c.connections || []).length;
-  const conns = (c.connections || []).slice(0, 10);
-  const rows = conns.map(x => {
-    const md = x.metadata || {};
-    const dest = md.host ? `${md.host}${md.destinationPort ? ':' + md.destinationPort : ''}` : (md.process || md.destinationIP || '—');
-    return `<tr><td>${esc(dest)}</td><td>${fmtBytes(x.upload)}</td><td>${fmtBytes(x.download)}</td><td>${esc((x.rule || '') + (x.rulePayload ? ' ' + x.rulePayload : ''))}</td></tr>`;
-  }).join('');
-  const body = conns.length
-    ? `<table class="svc-table svc-conns-table"><thead><tr><th>去向</th><th>↑</th><th>↓</th><th>规则</th></tr></thead><tbody>${rows}</tbody></table>`
-    : '<div class="svc-log" style="margin:0">当前没有经过代理的连接</div>';
-  return `<div class="svc-card">
-    <div class="svc-card-head"><span class="svc-card-title">连接 · ${total}${total > 10 ? '(显示前 10)' : ''}</span><span class="svc-badge">↓${fmtBytes(c.downloadTotal)} ↑${fmtBytes(c.uploadTotal)}${rate}</span></div>
-    <div class="svc-conns-body">${body}</div>
-  </div>`;
-}
-
-function clashPanelHTML(d) {
+async function refreshClashMini() {
   const st = (svcState && svcState.clash) || { state: 'unknown' };
-  const head = `<div class="svc-head"><span class="svc-title">Clash</span><span class="svc-sub">代理客户端 · 127.0.0.1:${d.port || 7897}</span>
-    <button class="btn btn-secondary" data-svc-start="clash">启动</button>
-    <button class="btn btn-secondary" data-svc-stop="clash">停止</button></div>`;
-  if (st.state !== 'up') {
-    return head + `<div class="svc-log">${st.state === 'starting' ? '启动中…' : 'Clash 未运行。点"启动"拉起 Clash Verge;停止会同时结束 GUI 与 mihomo 内核,不影响 verge.yaml 配置。运行后:新会话自动带代理环境变量,本地地址直连。'}</div>`;
-  }
-  const mode = (clashData.configs && clashData.configs.mode) || '';
-  const seg = Object.entries(CLASH_MODES).map(([m, label]) =>
-    `<button class="svc-seg-btn${mode === m ? ' active' : ''}" data-clash-mode="${m}">${label}</button>`).join('');
-  return head
-    + `<div class="svc-clash-toolbar">
-        <div class="svc-seg">${seg}</div>
-        <input class="svc-search" id="clash-filter" placeholder="搜索节点…" value="${esc(clashFilter)}">
-      </div>
-      <div id="clash-groups">${clashGroupsHTML()}</div>
-      <div id="clash-conns">${clashConnsHTML()}</div>`;
+  if (st.state !== 'up') { clashMini = { group: null, node: null, delay: null, err: '' }; renderClashBar(); return; }
+  try {
+    const px = await api.clashApi('GET', '/proxies');
+    if (!px.ok) { clashMini.err = px.error || ''; renderClashBar(); return; }
+    const gname = pickMainGroup(px.data && px.data.proxies);
+    const g = gname && px.data.proxies[gname];
+    const node = g && g.now;
+    if (!node) { clashMini = { group: gname, node: null, delay: null, err: '' }; renderClashBar(); return; }
+    // 换组或换节点时清掉旧延迟
+    if (clashMini.node !== node) clashMini.delay = null;
+    clashMini.group = gname; clashMini.node = node;
+    renderClashBar();
+    // 这个 sidecar 内核不支持按需延迟测试(?timeout&url 被忽略,0ms 返回缓存对象),
+    // 只能读 Verge 周期测试(默认约5分钟一次)留下的 history;在 Verge 里切节点会立刻补测
+    const d = await api.clashApi('GET', '/proxies/' + encodeURIComponent(node));
+    const hist = d.ok && d.data && Array.isArray(d.data.history) ? d.data.history : null;
+    const last = hist && hist.length ? hist[hist.length - 1] : null;
+    clashMini.delay = last && typeof last.delay === 'number' ? last.delay : null;
+    if (!d.ok) clashMini.err = d.error || '';
+  } catch { clashMini.err = '连接失败'; }
+  renderClashBar();
 }
 
-function bindClashUI() {
-  document.querySelectorAll('[data-clash-mode]').forEach(b => { b.onclick = async () => {
-    const r = await api.clashApi('PUT', '/configs', { mode: b.dataset.clashMode });
-    toast(r && r.ok ? `已切换到${CLASH_MODES[b.dataset.clashMode]}模式` : '切换失败: ' + ((r && r.error) || ''));
-    await refreshClashData();
-    if (svcView === 'clash') { $('#svc-view').innerHTML = clashPanelHTML({}); bindClashUI(); }
-  }; });
-  document.querySelectorAll('[data-clash-node]').forEach(b => { b.onclick = async () => {
-    const r = await api.clashApi('PUT', '/proxies/' + encodeURIComponent(b.dataset.clashGroup), { now: b.dataset.clashNode });
-    toast(r && r.ok ? `已切换节点: ${b.dataset.clashNode}` : '切换失败: ' + ((r && r.error) || ''));
-    await refreshClashData();
-    if (svcView === 'clash') { $('#svc-view').innerHTML = clashPanelHTML({}); bindClashUI(); }
-  }; });
-  const fi = $('#clash-filter');
-  if (fi) fi.oninput = () => {
-    clashFilter = fi.value;
-    const g = $('#clash-groups');
-    if (g) g.innerHTML = clashGroupsHTML();
-  };
+function renderClashBar() {
+  const bar = $('#clash-bar');
+  if (!bar) return;
+  bar.classList.remove('hidden');
+  const st = (svcState && svcState.clash) || { state: 'unknown' };
+  if (st.state !== 'up') {
+    const label = st.state === 'starting' ? '启动中…' : 'Clash 服务未启动';
+    bar.title = st.state === 'starting' ? '正在启动 Clash Verge…' : '点击启动 Clash Verge';
+    bar.innerHTML = `<span class="clash-dot ${st.state === 'starting' ? 'yellow' : 'red'}"></span><span class="clash-label">${esc(label)}</span>`;
+    return;
+  }
+  const node = clashMini.node;
+  const ms = clashMini.delay;
+  const delayCls = ms == null ? 'na' : ms < 200 ? 'ok' : ms <= 500 ? 'mid' : 'bad';
+  const delayText = ms != null ? ms + 'ms' : (clashMini.err ? '超时' : '未测');
+  bar.title = clashMini.group ? `代理组:${clashMini.group}${clashMini.err ? ' · ' + clashMini.err : ''}` : 'Clash Verge';
+  bar.innerHTML = `<span class="clash-dot green"></span><span class="clash-label">${esc(node || '—')}</span><span class="clash-delay ${delayCls}">${esc(delayText)}</span>`;
 }
+
+$('#clash-bar').addEventListener('click', async () => {
+  const st = (svcState && svcState.clash) || { state: 'unknown' };
+  if (st.state !== 'up') {
+    if (st.state === 'starting') return;
+    toast('正在启动 Clash Verge…');
+    await api.svcStart('clash');
+    svcState = await api.svcGet(); renderSvcNav(); applySvcGate(); renderClashBar();
+  } else {
+    await api.clashOpen(); // 已启动 → 唤起 Verge 主窗口
+  }
+});
+setInterval(refreshClashMini, 5000);
 
 function bindSvcButtons() {
   document.querySelectorAll('[data-svc-stop]').forEach(b => { b.onclick = async () => {
     const r = await api.svcStop(b.dataset.svcStop);
-    if (r && r.ok === false && r.reason === 'tasks') toast('有任务正在执行(Strata 生成中或会话刚有输出),请等它结束或关闭会话后再停');
+    if (r && r.ok === false && r.reason === 'tasks') toast('Strata 正在生成或有排队任务,请等它结束后再停');
     else toast(r && r.ok ? '已停止' : '停止失败');
     svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
   }; });
   document.querySelectorAll('[data-svc-start]').forEach(b => { b.onclick = async () => {
-    toast(b.dataset.svcStart === 'clash' ? '正在启动 Clash Verge…' : '启动中,模型加载可能需要一两分钟…');
+    toast('启动中,模型加载可能需要一两分钟…');
     await api.svcStart(b.dataset.svcStart);
     svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
   }; });
@@ -1507,14 +1453,9 @@ async function svcPoll() {
   const which = svcView;
   if (!which) return;
   const d = await api.svcDetail(which);
-  if (which === 'clash') await refreshClashData();
   if (svcView !== which) return;
-  // 用户正在搜索框里打字时不整板重渲(避免丢焦点/断输入法);数据已在内存,blur 后恢复
-  const fi = document.querySelector('#clash-filter');
-  if (which === 'clash' && fi && document.activeElement === fi) return;
-  $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : which === 'clash' ? clashPanelHTML(d) : hindsightPanelHTML(d);
+  $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : hindsightPanelHTML(d);
   bindSvcButtons();
-  if (which === 'clash') bindClashUI();
 }
 
 $('#svc-nav').addEventListener('click', e => {
@@ -1525,5 +1466,6 @@ $('#svc-nav').addEventListener('click', e => {
 });
 
 renderSvcNav();
-api.svcGet().then(s => { svcState = s; renderSvcNav(); applySvcGate(); });
-api.onSvcStatus(s => { svcState = s; renderSvcNav(); applySvcGate(); });
+renderClashBar();
+api.svcGet().then(s => { svcState = s; renderSvcNav(); applySvcGate(); renderClashBar(); });
+api.onSvcStatus(s => { svcState = s; renderSvcNav(); applySvcGate(); renderClashBar(); });
