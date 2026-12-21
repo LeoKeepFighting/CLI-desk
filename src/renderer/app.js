@@ -1304,9 +1304,9 @@ const SVC_LABEL = { up: '运行中', starting: '启动中', down: '已停止', e
 function renderSvcNav() {
   const nav = $('#svc-nav');
   if (!nav) return;
-  nav.innerHTML = ['strata', 'hindsight'].map(which => {
+  nav.innerHTML = ['strata', 'hindsight', 'clash'].map(which => {
     const st = svcState ? svcState[which] : { state: 'unknown' };
-    const name = which === 'strata' ? 'Strata' : 'Hindsight';
+    const name = which === 'strata' ? 'Strata' : which === 'hindsight' ? 'Hindsight' : 'Clash';
     return `<div class="svc-row${svcView === which ? ' active' : ''}" data-svc="${which}" title="查看 ${name} 状态">
       <span class="svc-dot ${SVC_DOT[st.state] || 'gray'}"></span>
       <span class="svc-name">${name}</span>
@@ -1392,6 +1392,21 @@ function hindsightPanelHTML(d) {
   return head + grid + banks + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
+function clashPanelHTML(d) {
+  const st = (svcState && svcState.clash) || { state: 'unknown' };
+  const head = `<div class="svc-head"><span class="svc-title">Clash</span><span class="svc-sub">代理客户端 · 127.0.0.1:${d.port || 7897}</span>
+    <button class="btn btn-secondary" data-svc-start="clash">启动</button>
+    <button class="btn btn-secondary" data-svc-stop="clash">停止</button></div>`;
+  const grid = `<div class="svc-grid">
+    ${svcTile('端口', String(d.port || 7897), '混合端口 HTTP/SOCKS')}
+    ${svcTile('状态', SVC_LABEL[st.state] || st.state, d.state === 'up' ? '新会话自动走代理' : '停止时新会话不走代理')}
+  </div>`;
+  const note = d.state === 'up'
+    ? '<div class="svc-log">Clash 运行中:之后新建的会话终端会自动带上 HTTP_PROXY/HTTPS_PROXY 环境变量(本地地址 127.0.0.1/localhost 直连)。已开着的会话不受影响,重开即生效。</div>'
+    : `<div class="svc-log">${esc(d.exe || '')} — 点击"启动"拉起 Clash Verge。停止会同时结束 GUI 与 mihomo 内核,不影响 verge.yaml 配置。</div>`;
+  return head + grid + note;
+}
+
 function bindSvcButtons() {
   document.querySelectorAll('[data-svc-stop]').forEach(b => { b.onclick = async () => {
     const r = await api.svcStop(b.dataset.svcStop);
@@ -1400,7 +1415,7 @@ function bindSvcButtons() {
     svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
   }; });
   document.querySelectorAll('[data-svc-start]').forEach(b => { b.onclick = async () => {
-    toast('启动中,模型加载可能需要一两分钟…');
+    toast(b.dataset.svcStart === 'clash' ? '正在启动 Clash Verge…' : '启动中,模型加载可能需要一两分钟…');
     await api.svcStart(b.dataset.svcStart);
     svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
   }; });
@@ -1411,7 +1426,7 @@ async function svcPoll() {
   if (!which) return;
   const d = await api.svcDetail(which);
   if (svcView !== which) return;
-  $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : hindsightPanelHTML(d);
+  $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : which === 'clash' ? clashPanelHTML(d) : hindsightPanelHTML(d);
   bindSvcButtons();
 }
 

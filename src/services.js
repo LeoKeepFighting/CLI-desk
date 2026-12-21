@@ -8,6 +8,10 @@ const STRATA_PY = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\p
 const STRATA_SERVER = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\serve\\server.py';
 const STRATA_CFG = 'E:\\Strata\\install\\strata-qwen4-35b-a3b-ud-q4_k_xl.json';
 const HINDSIGHT_DIR = 'E:\\Project\\01-apps\\hindsight';
+const CLASH = { name: 'Clash', port: 7897 };
+const CLASH_EXE = 'D:\\Software\\Clash Verge\\clash-verge.exe';
+const CLASH_IMAGES = ['clash-verge.exe', 'verge-mihomo.exe'];
+const PROXY_URL = 'http://127.0.0.1:7897';
 const START_TIMEOUT_MS = 300000; // 模型加载可能一两分钟,留 5 分钟
 const POLL_INTERVAL_MS = 3000;
 
@@ -57,6 +61,29 @@ async function probeHealth(url, { fetchImpl, timeoutMs = 2500 } = {}) {
   }
 }
 
+// TCP 端口探测(Clash 没有 HTTP 健康接口,看 connect 通不通):
+// connect 成功 = up;ECONNREFUSED = down;超时/其他 = unknown
+async function probePort(port, { connect, timeoutMs = 2500 } = {}) {
+  const doConnect = connect || ((p, ms) => new Promise(resolve => {
+    const net = require('net');
+    const s = net.connect({ host: '127.0.0.1', port: p });
+    const t = setTimeout(() => { s.destroy(); resolve('timeout'); }, ms);
+    s.on('connect', () => { clearTimeout(t); s.destroy(); resolve('ok'); });
+    s.on('error', err => { clearTimeout(t); resolve(err && err.code === 'ECONNREFUSED' ? 'refused' : 'other'); });
+  }));
+  const r = await doConnect(port, timeoutMs);
+  if (r === 'ok') return { state: 'up' };
+  if (r === 'refused') return { state: 'down' };
+  return { state: 'unknown' };
+}
+
+// 代理在跑时注入新会话的环境变量;本地地址(Strata/Hindsight 等)走 NO_PROXY 直连
+function proxyEnvFor(active) {
+  if (!active) return {};
+  const no = 'localhost,127.0.0.1,::1';
+  return { HTTP_PROXY: PROXY_URL, HTTPS_PROXY: PROXY_URL, ALL_PROXY: PROXY_URL, NO_PROXY: no, no_proxy: no };
+}
+
 // 读文件末尾若干行(日志尾用);文件不存在或读失败返回 ''
 function readTail(file, maxBytes = 200000, maxLines = 30) {
   try {
@@ -83,6 +110,12 @@ function defaultKillTree(pid) {
     } catch { resolve(); }
   });
 }
+function defaultKillImages(images) {
+  for (const name of images) {
+    try { cpSpawn('taskkill.exe', ['/IM', name, '/F'], { windowsHide: true }).on('error', () => { }); } catch { }
+  }
+  return Promise.resolve();
+}
 function defaultNetstat() {
   return new Promise(resolve => {
     try {
@@ -99,20 +132,29 @@ function launchArgs(which) {
   if (which === 'strata') {
     return [STRATA_PY, [STRATA_SERVER, '--engine', 'strata', '--config', STRATA_CFG, '--port', String(SERVICES.strata.port)], undefined];
   }
-  return ['cmd.exe', ['/c', 'call env.bat && .venv\\Scripts\\hindsight-api.exe >> logs\\server.log 2>&1'], { cwd: HINDSIGHT_DIR }];
+  if (which === 'hindsight') return ['cmd.exe', ['/c', 'call env.bat && .venv\\Scripts\\hindsight-api.exe >> logs\\server.log 2>&1'], { cwd: HINDSIGHT_DIR }];
+  return [CLASH_EXE, [], undefined];
 }
 
-function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } = {}) {
+const WHICH = ['strata', 'hindsight', 'clash'];
+
+function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat, probePortImpl, onEvent } = {}) {
   const doSpawn = spawn || defaultSpawn;
   const doKill = killTree || defaultKillTree;
+  const doKillImages = killImages || defaultKillImages;
   const doNetstat = netstat || defaultNetstat;
   const doSleep = sleep || (ms => new Promise(r => setTimeout(r, ms)));
   const state = {};
-  for (const which of Object.keys(SERVICES)) state[which] = { state: 'unknown', pid: null, health: null, since: 0 };
+  for (const which of WHICH) state[which] = { state: 'unknown', pid: null, health: null, since: 0 };
 
   async function probe(which) {
-    const r = await probeHealth(SERVICES[which].healthUrl, { fetchImpl });
     const st = state[which];
+    if (which === 'clash') { // 代理客户端:TCP 探测,不参与门禁/序列
+      const r = probePortImpl ? await probePortImpl(CLASH.port) : await probePort(CLASH.port);
+      st.state = r.state;
+      return st;
+    }
+    const r = await probeHealth(SERVICES[which].healthUrl, { fetchImpl });
     if (r.state === 'up') {
       st.state = SERVICES[which].ready(r.data) ? 'up' : 'starting';
       st.health = r.data;
@@ -140,6 +182,7 @@ function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } =
     return {
       strata: { ...state.strata },
       hindsight: { ...state.hindsight },
+      clash: { ...state.clash },
       gateReady,
       gateReason,
     };
@@ -187,7 +230,7 @@ function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } =
   }
 
   async function refresh() {
-    await Promise.all(Object.keys(SERVICES).map(probe));
+    await Promise.all(WHICH.map(probe));
     const s = snapshot();
     if (onEvent) onEvent(s);
     return s;
@@ -205,6 +248,11 @@ function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } =
   }
 
   async function stop(which) {
+    if (which === 'clash') { // 按镜像名杀 GUI+内核,不走端口 PID
+      await doKillImages(CLASH_IMAGES);
+      state.clash.state = 'down';
+      return true;
+    }
     const pid = parsePidFromNetstat(await doNetstat(), SERVICES[which].port);
     if (pid) { await doKill(pid); state[which].pid = null; }
     state[which].state = 'down';
@@ -223,4 +271,4 @@ function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } =
 const strataActive = snap => snap.strata.state !== 'down';
 const hindsightOrphan = snap => snap.strata.state === 'down' && snap.hindsight.state !== 'down';
 
-module.exports = { SERVICES, parsePidFromNetstat, probeHealth, readTail, createManager, strataActive, hindsightOrphan, STRATA_CFG, HINDSIGHT_DIR };
+module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, STRATA_CFG, HINDSIGHT_DIR };

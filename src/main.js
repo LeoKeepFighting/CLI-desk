@@ -84,6 +84,10 @@ function childEnv() {
   for (const k of Object.keys(env)) {
     if (SESSION_MARKER_VARS.includes(k.toUpperCase())) delete env[k];
   }
+  // Clash 在跑 → 新会话自动走代理;本地地址由 NO_PROXY 直连
+  try {
+    if (svcManager && svcManager.snapshot().clash.state === 'up') Object.assign(env, services.proxyEnvFor(true));
+  } catch { /* 未初始化时不注入 */ }
   return env;
 }
 
@@ -318,6 +322,16 @@ async function svcDetail(which) {
       metrics: await fetchJson('http://127.0.0.1:8080/metrics'),
       status: await fetchJson('http://127.0.0.1:8080/status'),
       log: logPath ? services.readTail(logPath) : '',
+    };
+  }
+  if (which === 'clash') {
+    const snap = svcManager.snapshot().clash;
+    return {
+      port: services.CLASH.port,
+      exe: services.CLASH_EXE,
+      state: snap.state,
+      // 注入状态按"当前有没有会话终端"给个概览:新会话生效,已开的会话不追溯
+      injected: snap.state === 'up',
     };
   }
   return {

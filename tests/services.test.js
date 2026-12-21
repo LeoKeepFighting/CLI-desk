@@ -156,6 +156,46 @@ test('关闭流程判定: strata 非 down 才弹窗;strata 已停才清理 Hinds
   assert.strictEqual(services.hindsightOrphan({ strata: { state: 'up' }, hindsight: { state: 'up' } }), false);
 });
 
+test('probePort: connect 成功 → up;refused → down;timeout → unknown', async () => {
+  assert.deepStrictEqual(await services.probePort(7897, { connect: async () => 'ok' }), { state: 'up' });
+  assert.deepStrictEqual(await services.probePort(7897, { connect: async () => 'refused' }), { state: 'down' });
+  assert.deepStrictEqual(await services.probePort(7897, { connect: async () => 'timeout' }), { state: 'unknown' });
+});
+
+test('manager: clash 状态进 snapshot 但不参与门禁', async () => {
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => STRATA_READY, hindsight: () => HINDSIGHT_READY }),
+    probePortImpl: async () => ({ state: 'down' }),
+  });
+  await m.refresh();
+  const s = m.snapshot();
+  assert.strictEqual(s.clash.state, 'down');
+  assert.strictEqual(s.gateReady, true); // clash 不是会话依赖,门禁不挡
+});
+
+test('manager: stop(clash) 按镜像名杀,不走端口 PID', async () => {
+  const images = [];
+  let netstatCalled = false;
+  const m = services.createManager({
+    killImages: async list => { images.push(list); },
+    netstat: async () => { netstatCalled = true; return NETSTAT_SAMPLE; },
+    fetchImpl: fakeFetch({ strata: () => STRATA_READY, hindsight: () => HINDSIGHT_READY }),
+    probePortImpl: async () => ({ state: 'up' }),
+  });
+  await m.stop('clash');
+  assert.deepStrictEqual(images, [['clash-verge.exe', 'verge-mihomo.exe']]);
+  assert.strictEqual(netstatCalled, false);
+});
+
+test('proxyEnvFor: active 时注入代理变量,否则空对象', () => {
+  const on = services.proxyEnvFor(true);
+  assert.strictEqual(on.HTTP_PROXY, 'http://127.0.0.1:7897');
+  assert.strictEqual(on.HTTPS_PROXY, 'http://127.0.0.1:7897');
+  assert.strictEqual(on.ALL_PROXY, 'http://127.0.0.1:7897');
+  assert.ok(on.NO_PROXY.includes('127.0.0.1'));
+  assert.deepStrictEqual(services.proxyEnvFor(false), {});
+});
+
 test('readTail 返回文件末尾若干行', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'svc-tail-'));
   const f = path.join(dir, 'x.log');
