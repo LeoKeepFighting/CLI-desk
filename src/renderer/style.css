@@ -517,21 +517,14 @@ kbd {
 .crumb-title { color: var(--text-1); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #tabbar { -webkit-app-region: drag; }
 
-/* ---------- 用量（紧凑：一行一个额度） ---------- */
-#usage { padding: 7px 14px 8px 16px; border-top: 1px solid var(--border); flex-shrink: 0; display: grid; gap: 3px; transition: opacity var(--dur-base); }
-#usage.stale { opacity: .55; }
-.usage-row { display: grid; grid-template-columns: 38px 1fr 30px 62px; align-items: center; gap: 6px; height: 18px; font-size: 11.5px; color: var(--text-3); }
-.usage-label { white-space: nowrap; }
-.usage-bar { height: 4px; border-radius: 99px; background: var(--selected); overflow: hidden; }
-.usage-bar i { display: block; height: 100%; border-radius: inherit; background: var(--clay); transition: width .5s var(--ease-out); }
-.usage-pct { color: var(--text-1); font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
-.usage-reset { color: var(--text-4); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.usage-row.warn .usage-bar i { background: #d49a3f; }
-.usage-row.danger .usage-bar i { background: var(--danger); }
-.usage-row.danger .usage-pct { color: var(--danger); }
+/* ---------- 引擎状态（侧边栏底部，2×2 小卡） ---------- */
+#usage { padding: 7px 14px 8px 16px; border-top: 1px solid var(--border); flex-shrink: 0; transition: opacity var(--dur-base); }
+.mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.mini-tile { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; min-width: 0; }
+.mini-label { font-size: 10.5px; color: var(--text-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 1px; }
+.mini-value { font-size: 12.5px; font-weight: 600; color: var(--text-1); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-tile.busy .mini-value { color: var(--brand); }
 .usage-hint { font-size: 11.5px; color: var(--text-3); line-height: 18px; }
-.link-btn { color: var(--brand); font-size: 11.5px; }
-.link-btn:hover { text-decoration: underline; }
 
 .wordmark .app-logo { width: 22px; height: 22px; display: block; flex-shrink: 0; }
 
@@ -720,7 +713,7 @@ body.col-resizing iframe { pointer-events: none; }
 .svc-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .svc-title { font-size: 16px; font-weight: 600; color: var(--text-1); }
 .svc-sub { flex: 1; font-size: 12.5px; color: var(--text-3); }
-.svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 16px; }
+.svc-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
 .svc-tile { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); }
 .svc-tile-label { font-size: 11px; color: var(--text-4); margin-bottom: 4px; }
 .svc-tile-value { font-size: 15px; font-weight: 600; color: var(--text-1); }
@@ -729,19 +722,23 @@ body.col-resizing iframe { pointer-events: none; }
 .svc-table th, .svc-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--border); color: var(--text-2); }
 .svc-table th { font-weight: 500; color: var(--text-4); }
 .svc-log { background: var(--hover-soft); border-radius: 10px; padding: 10px 12px; font-size: 11px; color: var(--text-3); max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
-/* Clash 管理:模式按钮 / 节点搜索 / 代理组 / 节点 chips */
-.svc-modes { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
-.svc-mode-btn { border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2); border-radius: 8px; padding: 4px 12px; font-size: 12px; cursor: pointer; }
-.svc-mode-btn:hover { background: var(--hover-soft); }
-.svc-mode-btn.active { border-color: var(--accent, #4a9eff); color: var(--accent, #4a9eff); font-weight: 600; }
-.svc-filter { width: 100%; box-sizing: border-box; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-1); border-radius: 8px; padding: 6px 10px; font-size: 12px; margin-bottom: 10px; outline: none; }
-.svc-filter:focus { border-color: var(--accent, #4a9eff); }
-.svc-group { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; background: var(--surface-2); }
-.svc-group summary { cursor: pointer; padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--text-1); user-select: none; }
-.svc-group summary .svc-sub { font-weight: 400; margin-left: 6px; }
-.svc-nodes { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px 10px; max-height: 180px; overflow: auto; }
-.svc-chip { border: 1px solid var(--border); background: transparent; color: var(--text-2); border-radius: 999px; padding: 3px 10px; font-size: 11px; cursor: pointer; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc-chip:hover { background: var(--hover-soft); color: var(--text-1); }
-.svc-chip.active { border-color: var(--accent, #4a9eff); color: var(--accent, #4a9eff); font-weight: 600; }
+/* Clash 管理(仿 Clash Verge 卡片风):工具条 / 分段模式 / 搜索 / 组卡片 / 节点格 */
+.svc-clash-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.svc-seg { display: inline-flex; border: 1px solid var(--border); background: var(--surface-2); border-radius: 9px; padding: 2px; gap: 2px; flex-shrink: 0; }
+.svc-seg-btn { border: 0; background: transparent; color: var(--text-3); border-radius: 7px; padding: 4px 14px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.svc-seg-btn:hover { color: var(--text-1); }
+.svc-seg-btn.active { background: var(--brand); color: #fff; font-weight: 600; }
+.svc-search { flex: 1; min-width: 0; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-1); border-radius: 9px; padding: 6px 12px; font-size: 12px; outline: none; }
+.svc-search:focus { border-color: var(--brand); }
+.svc-card { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); margin-bottom: 10px; overflow: hidden; }
+.svc-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 13px; border-bottom: 1px solid var(--border); }
+.svc-card-title { font-size: 13px; font-weight: 600; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-badge { font-size: 11px; color: var(--text-3); background: var(--hover-soft); border-radius: 999px; padding: 2px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 55%; font-variant-numeric: tabular-nums; }
+.svc-card-body { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; padding: 10px 12px; }
+.svc-node { border: 1px solid var(--border); background: transparent; color: var(--text-2); border-radius: 8px; padding: 5px 9px; font-size: 11.5px; cursor: pointer; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.svc-node:hover { background: var(--hover-soft); color: var(--text-1); }
+.svc-node.active { border-color: var(--brand); background: var(--brand); color: #fff; font-weight: 600; }
+.svc-conns-body { padding: 4px 13px 10px; }
+.svc-conns-table { margin: 6px 0 0; }
 .svc-blocked { opacity: 0.45; cursor: not-allowed; }
 .new-chat:disabled, .proj-chip:disabled { opacity: 0.45; cursor: not-allowed; }

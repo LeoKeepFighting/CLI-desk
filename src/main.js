@@ -353,6 +353,14 @@ async function svcDetail(which) {
   };
 }
 ipcMain.handle('svc:detail', (_e, which) => svcDetail(which));
+// 侧边栏引擎状态用:只要 /metrics,轻量的 3 秒轮询
+ipcMain.handle('svc:metrics', async () => {
+  try {
+    const res = await fetch('http://127.0.0.1:8080/metrics', { signal: AbortSignal.timeout(2500) });
+    if (!res.ok) return { ok: false, error: 'HTTP ' + res.status };
+    return { ok: true, data: await res.json() };
+  } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
+});
 
 // ---------- Clash(mihomo 命名管道 API) ----------
 const clashApi = require('./clash-api').createClashApi();

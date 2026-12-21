@@ -370,66 +370,42 @@ function renderFoot(projects) {
   $('#btn-settings').onclick = settingsModal;
 }
 
-// ================= 用量 =================
-let usage = { status: 'loading' };
-function resetText(ms) {
-  const diff = ms - Date.now();
-  if (diff <= 0) return '已重置';
-  const mins = Math.ceil(diff / 60000);
-  if (mins < 60) return `${mins} 分钟后重置`;
-  const h = Math.floor(mins / 60), m = mins % 60;
-  if (h < 24) return `${h} 小时${m ? ` ${m} 分` : ''}后重置`;
-  const d = new Date(ms);
-  const pad = n => String(n).padStart(2, '0');
-  const wk = '日一二三四五六'[d.getDay()];
-  return `${d.getMonth() + 1}月${d.getDate()}日 周${wk} ${pad(d.getHours())}:${pad(d.getMinutes())} 重置`;
+// ================= 引擎状态（侧边栏底部，Strata /metrics，3 秒轮询）=================
+let strataMini = null; // 最近一次 /metrics 数据；null = 拿不到（Strata 没起）
+const fmtK = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n);
+async function refreshStrataMini() {
+  try {
+    const r = await api.strataMetrics();
+    strataMini = r && r.ok ? r.data : null;
+  } catch { strataMini = null; }
+  renderStrataMini();
 }
-// 紧凑的重置时间：15分后 / 1时15分后 / 周三 17:00
-function resetShort(ms) {
-  const diff = ms - Date.now();
-  if (diff <= 0) return '已重置';
-  const mins = Math.ceil(diff / 60000);
-  if (mins < 60) return `${mins}分后`;
-  const h = Math.floor(mins / 60), m = mins % 60;
-  if (h < 24) return `${h}时${m ? m + '分' : ''}后`;
-  const d = new Date(ms);
-  return `周${'日一二三四五六'[d.getDay()]} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+function miniTile(label, value, busy) {
+  return `<div class="mini-tile${busy ? ' busy' : ''}"><div class="mini-label">${esc(label)}</div><div class="mini-value" title="${esc(value)}">${esc(value)}</div></div>`;
 }
-function usageRow(label, w) {
-  if (!w) return '';
-  const reset = w.resetsAt && w.resetsAt <= Date.now();
-  const pct = reset ? 0 : (w.pct ?? 0);
-  const level = pct >= 90 ? ' danger' : pct >= 70 ? ' warn' : '';
-  const tip = `${label}额度：${reset ? '已重置' : '已用 ' + Math.round(pct) + '%'}${w.resetsAt && !reset ? '，' + resetText(w.resetsAt) : ''}`;
-  return `<div class="usage-row${level}" title="${esc(tip)}">
-    <span class="usage-label">${label}</span>
-    <span class="usage-bar"><i style="width:${pct}%"></i></span>
-    <span class="usage-pct">${reset ? '—' : Math.round(pct) + '%'}</span>
-    <span class="usage-reset">${w.resetsAt ? resetShort(w.resetsAt) : ''}</span>
+function renderStrataMini() {
+  const box = $('#usage');
+  if (!box) return;
+  if (state.config.showUsage === false) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  if (!strataMini) { box.innerHTML = '<div class="usage-hint">引擎状态：Strata 未启动</div>'; return; }
+  const live = strataMini.live || {}, eng = strataMini.engine || {};
+  const reqs = Object.values(strataMini.requests || {});
+  const last = reqs.length ? reqs.reduce((a, b) => ((b.time || 0) > (a.time || 0) ? b : a), reqs[0]) : null;
+  const stateText = live.state === 'generating' ? '生成中' : live.state === 'idle' ? '空闲' : (live.state || '—');
+  // 空闲时 live.prompt_total 为 null,退回最近一次请求的占用,比显示 0 有用
+  const fill = live.prompt_total != null ? live.prompt_total : (last ? last.prompt_total : null);
+  const ctx = eng.max_context && fill != null ? fmtK(fill) + ' / ' + fmtK(eng.max_context) : '—';
+  const experts = eng.expert_slots != null && eng.experts ? eng.expert_slots + ' / ' + eng.experts : '—';
+  const hit = last && last.hit_rate != null ? (last.hit_rate * 100).toFixed(1) + '%' : '—';
+  box.title = 'Strata · ' + (eng.model || '');
+  box.innerHTML = `<div class="mini-grid">
+    ${miniTile('模型状态', stateText + (live.queued ? ' · 排队' + live.queued : ''), live.state === 'generating')}
+    ${miniTile('Context', ctx)}
+    ${miniTile('VRAM 专家', experts)}
+    ${miniTile('缓存命中', hit)}
   </div>`;
 }
-function renderUsage() {
-  const box = $('#usage');
-  if (state.config.showUsage === false || usage.status === 'loading') { box.classList.add('hidden'); return; }
-  box.classList.remove('hidden');
-  box.classList.remove('stale');
-  box.title = '';
-  if (usage.status === 'no-hud') {
-    box.innerHTML = '<div class="usage-hint">用量：需要 claude-hud 状态栏插件</div>';
-  } else if (usage.status === 'not-configured') {
-    box.innerHTML = '<div class="usage-hint">用量：<button class="link-btn" id="usage-enable">点这里开启</button></div>';
-    $('#usage-enable').onclick = async () => { usage = await api.enableUsage(); renderUsage(); };
-  } else if (usage.status === 'waiting') {
-    box.innerHTML = '<div class="usage-hint">用量：等 Claude 会话刷新一次状态栏</div>';
-  } else {
-    const rows = usageRow('5 小时', usage.fiveHour) + usageRow('本周', usage.sevenDay);
-    box.innerHTML = rows || '<div class="usage-hint">用量：当前账号没有额度信息</div>';
-    // 超过 15 分钟没更新：整体变淡，悬停可看更新时间
-    if (usage.updatedAt && Date.now() - usage.updatedAt > 15 * 60000) box.classList.add('stale');
-    if (usage.updatedAt) box.title = '更新于 ' + relTime(usage.updatedAt);
-  }
-}
-api.onUsageUpdate(u => { usage = u; renderUsage(); });
 
 // ================= 首页 =================
 let homeVisible = false;
@@ -511,7 +487,7 @@ function renderTabs() {
   }
 }
 
-function renderAll() { renderTree(); renderTabs(); renderHome(); renderUsage(); }
+function renderAll() { renderTree(); renderTabs(); renderHome(); renderStrataMini(); }
 
 // ================= 终端 =================
 function createTab({ sessionId, cwd, key, title, isNew }) {
@@ -1121,7 +1097,7 @@ function settingsModal() {
       <span>让 Claude 的配色跟着浅色 / 深色走<div class="field-hint">关掉后 Claude 用你自己在 /config 里设的主题。已经打开的会话要重新打开才会换。</div></span></label>
     <label class="check-row"><input type="checkbox" id="s-scripted" ${c.showScripted ? 'checked' : ''}><span>显示脚本会话（claude -p / SDK 调用产生的）</span></label>
     <label class="check-row"><input type="checkbox" id="s-hidden" ${c.showHidden ? 'checked' : ''}><span>显示已隐藏的项目</span></label>
-    <label class="check-row"><input type="checkbox" id="s-usage" ${c.showUsage !== false ? 'checked' : ''}><span>在侧边栏显示用量（5 小时 / 本周额度）</span></label>
+    <label class="check-row"><input type="checkbox" id="s-usage" ${c.showUsage !== false ? 'checked' : ''}><span>在侧边栏显示引擎状态（模型状态 / 上下文 / VRAM 专家 / 缓存命中）</span></label>
     ${state.platform === 'win32' ? `<div class="field">
       <div class="field-label">状态栏跟随窗口宽度重排</div>
       ${segmented('s-slr', [['1', '每秒'], ['2', '2 秒'], ['5', '5 秒'], ['0', '关闭']], String(c.statuslineRefresh ?? 1))}
@@ -1278,10 +1254,10 @@ api.onSessionsUpdate(applyState);
   state = s;
   if (s.platform === 'win32') $('#btn-ego').classList.remove('hidden');
   applyTheme();
-  usage = await api.getUsage();
   renderAll();
-  // 重置倒计时每 30 秒刷新一次
-  setInterval(renderUsage, 30000);
+  // 引擎状态每 3 秒刷新一次
+  refreshStrataMini();
+  setInterval(refreshStrataMini, 3000);
   // 每分钟刷新一次"x 分钟前"和问候语
   setInterval(() => { renderTree(); if (!activeId) renderHome(); }, 60000);
 })();
@@ -1365,7 +1341,6 @@ function strataPanelHTML(d) {
     ${svcTile('功耗', (hw.gpu_power != null ? Math.round(hw.gpu_power) : '—') + ' W', '上限 ' + Math.round(hw.gpu_power_limit || 0) + ' W')}
     ${svcTile('内存', fmtGB(hw.ram_used) + ' / ' + fmtGB(hw.ram_total) + ' GB', '')}
     ${svcTile('磁盘读', (hw.disk_read_mb != null ? hw.disk_read_mb.toFixed(1) : '—') + ' MB/s', '')}
-    ${svcTile('Context fill', live.prompt_total != null ? Math.round(live.prompt_total / 1000) + 'K / ' + Math.round((eng.max_context || 0) / 1000) + 'K' : '—', '')}
     ${svcTile('VRAM 专家', (eng.expert_slots != null ? eng.expert_slots : '—') + ' / ' + (eng.experts || '—'), '')}
   </div>`;
   const reqs = Object.values(m.requests || {}).slice(0, 12);
@@ -1431,16 +1406,16 @@ function clashGroupsHTML() {
   const groups = Object.entries(all).filter(([, p]) => CLASH_GROUP_TYPES.includes(p.type));
   if (!groups.length) return '<div class="svc-log">没有代理组</div>';
   const f = clashFilter.trim().toLowerCase();
-  const html = groups.map(([name, g], gi) => {
-    const nodes = (g.all || []).map(n => (typeof n === 'string' ? n : n.name)).filter(n => n && n !== 'DIRECT' && n !== 'REJECT');
+  const html = groups.map(([name, g]) => {
+    const nodes = (g.all || []).map(n => (typeof n === 'string' ? n : n.name)).filter(Boolean);
     const shown = f ? nodes.filter(n => n.toLowerCase().includes(f)) : nodes;
     if (f && !shown.length) return '';
-    return `<details class="svc-group"${gi === 0 && !f ? ' open' : ''}>
-      <summary>${esc(name)} <span class="svc-sub">当前: ${esc(g.now || '—')} · ${nodes.length} 节点</span></summary>
-      <div class="svc-nodes">${shown.map(n => `<button class="svc-chip${g.now === n ? ' active' : ''}" data-clash-group="${esc(name)}" data-clash-node="${esc(n)}">${esc(n)}</button>`).join('')}</div>
-    </details>`;
+    return `<div class="svc-card">
+      <div class="svc-card-head"><span class="svc-card-title">${esc(name)}</span><span class="svc-badge" title="当前节点">当前 ${esc(g.now || '—')}</span></div>
+      <div class="svc-card-body">${shown.map(n => `<button class="svc-node${g.now === n ? ' active' : ''}" data-clash-group="${esc(name)}" data-clash-node="${esc(n)}" title="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+    </div>`;
   }).join('');
-  return html || '<div class="svc-log">没有匹配「' + esc(clashFilter) + '」的节点</div>';
+  return html || `<div class="svc-log">没有匹配「${esc(clashFilter)}」的节点</div>`;
 }
 
 function clashConnsHTML() {
@@ -1453,18 +1428,24 @@ function clashConnsHTML() {
     if (dt > 0.5) {
       const dl = ((c.downloadTotal || 0) - clashTrafficPrev.dl) / dt;
       const ul = ((c.uploadTotal || 0) - clashTrafficPrev.ul) / dt;
-      rate = ` · ↓${fmtBytes(dl)}/s ↑${fmtBytes(ul)}/s`;
+      rate = ` ↓${fmtBytes(dl)}/s ↑${fmtBytes(ul)}/s`;
     }
   }
   clashTrafficPrev = { t: now, dl: c.downloadTotal || 0, ul: c.uploadTotal || 0 };
+  const total = (c.connections || []).length;
   const conns = (c.connections || []).slice(0, 10);
   const rows = conns.map(x => {
     const md = x.metadata || {};
     const dest = md.host ? `${md.host}${md.destinationPort ? ':' + md.destinationPort : ''}` : (md.process || md.destinationIP || '—');
     return `<tr><td>${esc(dest)}</td><td>${fmtBytes(x.upload)}</td><td>${fmtBytes(x.download)}</td><td>${esc((x.rule || '') + (x.rulePayload ? ' ' + x.rulePayload : ''))}</td></tr>`;
   }).join('');
-  return `<div class="svc-sub">连接 ${conns.length}${(c.connections || []).length > 10 ? '(前10)' : ''} · 总 ↓${fmtBytes(c.downloadTotal)} ↑${fmtBytes(c.uploadTotal)}${rate}</div>
-    ${conns.length ? `<table class="svc-table"><thead><tr><th>去向</th><th>↑</th><th>↓</th><th>规则</th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="svc-log">当前没有经过代理的连接</div>'}`;
+  const body = conns.length
+    ? `<table class="svc-table svc-conns-table"><thead><tr><th>去向</th><th>↑</th><th>↓</th><th>规则</th></tr></thead><tbody>${rows}</tbody></table>`
+    : '<div class="svc-log" style="margin:0">当前没有经过代理的连接</div>';
+  return `<div class="svc-card">
+    <div class="svc-card-head"><span class="svc-card-title">连接 · ${total}${total > 10 ? '(显示前 10)' : ''}</span><span class="svc-badge">↓${fmtBytes(c.downloadTotal)} ↑${fmtBytes(c.uploadTotal)}${rate}</span></div>
+    <div class="svc-conns-body">${body}</div>
+  </div>`;
 }
 
 function clashPanelHTML(d) {
@@ -1476,13 +1457,15 @@ function clashPanelHTML(d) {
     return head + `<div class="svc-log">${st.state === 'starting' ? '启动中…' : 'Clash 未运行。点"启动"拉起 Clash Verge;停止会同时结束 GUI 与 mihomo 内核,不影响 verge.yaml 配置。运行后:新会话自动带代理环境变量,本地地址直连。'}</div>`;
   }
   const mode = (clashData.configs && clashData.configs.mode) || '';
-  const modes = Object.entries(CLASH_MODES).map(([m, label]) =>
-    `<button class="svc-mode-btn${mode === m ? ' active' : ''}" data-clash-mode="${m}">${label}</button>`).join('');
+  const seg = Object.entries(CLASH_MODES).map(([m, label]) =>
+    `<button class="svc-seg-btn${mode === m ? ' active' : ''}" data-clash-mode="${m}">${label}</button>`).join('');
   return head
-    + `<div class="svc-modes"><span class="svc-sub">代理模式</span>${modes}</div>`
-    + `<input class="svc-filter" id="clash-filter" placeholder="搜索节点…" value="${esc(clashFilter)}">`
-    + `<div id="clash-groups">${clashGroupsHTML()}</div>`
-    + `<div id="clash-conns">${clashConnsHTML()}</div>`;
+    + `<div class="svc-clash-toolbar">
+        <div class="svc-seg">${seg}</div>
+        <input class="svc-search" id="clash-filter" placeholder="搜索节点…" value="${esc(clashFilter)}">
+      </div>
+      <div id="clash-groups">${clashGroupsHTML()}</div>
+      <div id="clash-conns">${clashConnsHTML()}</div>`;
 }
 
 function bindClashUI() {
