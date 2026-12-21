@@ -92,6 +92,16 @@ test('manager: sequence 不重复启动已在跑的服务(收养)', async () => 
   assert.deepStrictEqual(spawned, []);
 });
 
+test('manager: /health 200 但 loaded:false → starting,门禁不解除', async () => {
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => ({ status: 'ok', loaded: false }), hindsight: () => HINDSIGHT_READY }),
+  });
+  await m.refresh();
+  const s = m.snapshot();
+  assert.strictEqual(s.strata.state, 'starting');
+  assert.strictEqual(s.gateReady, false);
+});
+
 test('manager: probe unknown 不阻塞门禁(fail-open)', async () => {
   const m = services.createManager({
     fetchImpl: fakeFetch({ strata: () => timedOut(), hindsight: () => timedOut() }),
@@ -109,6 +119,41 @@ test('manager: stop(strata) 级联 stop(hindsight)', async () => {
   });
   await m.stop('strata');
   assert.deepStrictEqual(killed, [12776, 7232]);
+});
+
+test('manager: 启动期间再点启动不重复 spawn(in-flight 去重)', async () => {
+  let spawnCount = 0;
+  let sleeps = 0;
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => refused(), hindsight: () => HINDSIGHT_READY }),
+    spawn: () => { spawnCount++; return { pid: 1, unref() {} }; },
+    sleep: async () => { await new Promise(r => setTimeout(r, 5)); if (++sleeps >= 3) throw new Error('stop-loop'); },
+  });
+  const p1 = m.start('strata').catch(() => {});
+  await new Promise(r => setTimeout(r, 20)); // 让 p1 进入轮询循环
+  const p2 = m.start('strata').catch(() => {});
+  await Promise.all([p1, p2]);
+  assert.strictEqual(spawnCount, 1);
+});
+
+test('manager: 启动期间 down 探针保持 starting 状态(不误显已停止)', async () => {
+  let sleeps = 0;
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => refused(), hindsight: () => HINDSIGHT_READY }),
+    spawn: () => ({ pid: 1, unref() {} }),
+    sleep: async () => { if (++sleeps >= 3) throw new Error('stop-loop'); },
+  });
+  await m.start('strata').catch(() => {});
+  assert.strictEqual(m.snapshot().strata.state, 'starting');
+});
+
+test('关闭流程判定: strata 非 down 才弹窗;strata 已停才清理 Hindsight 孤儿', () => {
+  assert.strictEqual(services.strataActive({ strata: { state: 'starting' } }), true);
+  assert.strictEqual(services.strataActive({ strata: { state: 'unknown' } }), true);
+  assert.strictEqual(services.strataActive({ strata: { state: 'down' } }), false);
+  assert.strictEqual(services.hindsightOrphan({ strata: { state: 'down' }, hindsight: { state: 'up' } }), true);
+  assert.strictEqual(services.hindsightOrphan({ strata: { state: 'down' }, hindsight: { state: 'starting' } }), true);
+  assert.strictEqual(services.hindsightOrphan({ strata: { state: 'up' }, hindsight: { state: 'up' } }), false);
 });
 
 test('readTail 返回文件末尾若干行', () => {

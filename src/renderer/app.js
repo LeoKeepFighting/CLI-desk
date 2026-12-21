@@ -800,6 +800,7 @@ function newSessionIn(cwd, key) {
 }
 
 async function pickFolderAndStart() {
+  if (!gateSvc()) return;
   const dir = await api.pickFolder();
   if (!dir) return;
   const key = await api.normCwd(dir);
@@ -934,7 +935,7 @@ function projectMenu(x, y, key) {
   const isPinned = (cfg.pinned || []).includes(key);
   const isHidden = (cfg.hidden || []).includes(key);
   showMenu(x, y, [
-    { label: '在这里新开会话', icon: 'plus', run: () => newSessionIn(g.cwd, key) },
+    { label: '在这里新开会话', icon: 'plus', run: () => { if (gateSvc()) newSessionIn(g.cwd, key); } },
     '-',
     { label: isPinned ? '取消置顶' : '置顶', icon: 'pin', run: () => setCfg({ pinned: toggleIn(cfg.pinned, key) }) },
     { label: '上移', icon: 'chevronUp', run: () => moveProject(key, -1) },
@@ -957,7 +958,7 @@ function sessionMenu(e, sid, key) {
   const s = state.sessions.find(x => x.id === sid);
   const t = tabForSession(sid);
   const items = [];
-  if (s && !(t && t.termId === activeId)) items.push({ label: t ? '切换到这个会话' : '打开并继续', icon: 'chat', run: () => openSession(sid, key) });
+  if (s && !(t && t.termId === activeId)) items.push({ label: t ? '切换到这个会话' : '打开并继续', icon: 'chat', run: () => { if (!t && !gateSvc()) return; openSession(sid, key); } });
   if (s) items.push({
     label: '重命名…', icon: 'pencil', run: async () => {
       const v = await inputModal('重命名会话', '只在本工具里显示，不会改动 Claude 的记录。留空恢复原名。', state.config.aliases?.[sid] || sessionTitle(s));

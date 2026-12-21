@@ -723,14 +723,14 @@ function createWindow() {
   win.on('close', e => {
     if (reallyClose) return;
     const snap = svcManager.snapshot();
-    if (snap.strata.state === 'up') {
+    if (services.strataActive(snap)) {
       const r = dialog.showMessageBoxSync(win, {
         type: 'question',
         buttons: ['取消', '停止引擎并关闭'],
         defaultId: 0,
         cancelId: 0,
         title: '确认关闭',
-        message: 'Strata 引擎正在运行。',
+        message: 'Strata 引擎正在运行或启动中。',
         detail: terms.size > 0
           ? `还有 ${terms.size} 个会话在运行，关闭应用会中断它们。`
           : '停止引擎会连带停止 Hindsight。',
@@ -753,7 +753,7 @@ function createWindow() {
       });
       if (r === 1) { e.preventDefault(); return; }
     }
-    if (snap.hindsight.state === 'up') svcManager.stop('hindsight').catch(() => { });
+    if (services.hindsightOrphan(snap)) svcManager.stop('hindsight').catch(() => { });
     // 速览窗里嵌着的专用 ego 窗口：先解开再关掉，别让它们跟着本窗口被硬销毁
     if (egoHelper.proc) {
       e.preventDefault();

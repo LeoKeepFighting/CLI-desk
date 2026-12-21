@@ -145,30 +145,45 @@ function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } =
     };
   }
 
-  // 确保某服务在跑:down 就 spawn,然后轮询到 up;超时 → error。已在跑(收养)不重复启动。
+  // 确保某服务在跑:确定 down 才 spawn(unknown 可能是收养/探针超时,fail-open 先等),
+  // 轮询到 up;超时 → error。启动期间状态保持 starting,启动中的重复调用复用同一个 promise。
+  const inflight = {};
   async function ensureUp(which) {
-    let st = await probe(which);
-    if (st.state !== 'up' && st.state !== 'starting') {
-      state[which].state = 'starting';
-      if (onEvent) onEvent(snapshot());
-      try {
-        const [file, args, opts] = launchArgs(which);
-        const p = doSpawn(file, args, opts);
-        state[which].pid = (p && p.pid) || null;
-        if (p && p.unref) p.unref();
-      } catch {
-        state[which].state = 'error';
-        return state[which];
-      }
-    }
-    const deadline = Date.now() + START_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      st = await probe(which);
+    if (inflight[which]) return inflight[which];
+    const run = (async () => {
+      let spawned = false;
+      const trySpawn = () => {
+        if (spawned) return;
+        spawned = true;
+        state[which].state = 'starting';
+        if (onEvent) onEvent(snapshot());
+        try {
+          const [file, args, opts] = launchArgs(which);
+          const p = doSpawn(file, args, opts);
+          state[which].pid = (p && p.pid) || null;
+          if (p && p.unref) p.unref();
+        } catch {
+          state[which].state = 'error';
+        }
+      };
+      let st = await probe(which);
       if (st.state === 'up') return st;
-      await doSleep(POLL_INTERVAL_MS);
-    }
-    state[which].state = 'error';
-    return state[which];
+      if (st.state === 'down') trySpawn();
+      const deadline = Date.now() + START_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        if (state[which].state === 'error') return state[which];
+        st = await probe(which);
+        if (st.state === 'up') return st;
+        if (st.state === 'down') trySpawn();
+        // 启动期间探针 down/unknown 不把状态打回 down,避免红点误判诱导重复点击
+        if (spawned && state[which].state !== 'error') state[which].state = 'starting';
+        await doSleep(POLL_INTERVAL_MS);
+      }
+      state[which].state = 'error';
+      return state[which];
+    })();
+    inflight[which] = run;
+    try { return await run; } finally { delete inflight[which]; }
   }
 
   async function refresh() {
@@ -204,4 +219,8 @@ function createManager({ spawn, killTree, fetchImpl, sleep, netstat, onEvent } =
   return { refresh, snapshot, sequence, start, stop };
 }
 
-module.exports = { SERVICES, parsePidFromNetstat, probeHealth, readTail, createManager, STRATA_CFG, HINDSIGHT_DIR };
+// 关闭流程判定:Strata 没确定停止才弹窗(含启动中/探针异常);Strata 已停时才清理 Hindsight 孤儿
+const strataActive = snap => snap.strata.state !== 'down';
+const hindsightOrphan = snap => snap.strata.state === 'down' && snap.hindsight.state !== 'down';
+
+module.exports = { SERVICES, parsePidFromNetstat, probeHealth, readTail, createManager, strataActive, hindsightOrphan, STRATA_CFG, HINDSIGHT_DIR };
