@@ -8,7 +8,7 @@
 // 收起速览窗不会关掉标签；单个标签的 × 才是关闭。
 // ==========================================================================
 
-const ql = { items: [], activeId: null, seq: 0, covered: false };
+const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false };
 const QL_MAX_WEB = 8;
 const QL_RECENT_FILES = 5;
 const QL_HOME = 'https://www.bing.com/';
@@ -17,17 +17,19 @@ const qlActive = () => ql.items.find(i => i.id === ql.activeId) || null;
 const hostOf = url => { try { return new URL(url).host; } catch { return url; } };
 const isNative = it => it.kind === 'web'; // 由嵌入的原生窗口显示
 const qlTitle = it => it.kind === 'web' ? (it.title || hostOf(it.url)) : it.kind === 'start' ? '开始' : baseNameOf(it.r.path);
-const qlIcon = it => ({ web: 'globe', start: 'search' }[it.kind] || KIND_ICON[it.r.kind] || 'fileText');
+const qlIcon = it => it.kind === 'web' ? (it.agent ? 'bot' : 'globe') : it.kind === 'start' ? 'search' : (KIND_ICON[it.r.kind] || 'fileText');
 const webSupported = () => state.platform === 'win32';
 
 function qlRenderTabs() {
   const box = document.querySelector('#side-panel .pv-tabs');
   if (!box) return;
-  box.innerHTML = ql.items.map(it => {
+  // 标签行最前面的角标：有后台窗口（agent 开着、标签被隐藏）时才出现
+  const bgEntry = ql.bg.length ? `<div class="pv-tab ql-bg-entry${ql.bgOpen ? ' active' : ''}" id="ql-bg-entry" title="有 ${ql.bg.length} 个后台窗口（agent 开着但标签已隐藏），点击展开">${icon('bot', 14)}<span class="pv-tab-text">后台</span><span class="ql-bg-badge">${ql.bg.length}</span></div>` : '';
+  box.innerHTML = bgEntry + ql.items.map(it => {
     const tip = it.kind === 'web' ? `${qlTitle(it)}\n${it.url}` : it.kind === 'file' ? it.r.path : '';
-    return `<div class="pv-tab${it.id === ql.activeId ? ' active' : ''}" data-ql="${it.id}" title="${esc(tip)}">
+    return `<div class="pv-tab${it.id === ql.activeId ? ' active' : ''}${it.agent ? ' agent' : ''}" data-ql="${it.id}" title="${esc(tip)}">
       ${icon(qlIcon(it), 14)}<span class="pv-tab-text">${esc(qlTitle(it))}</span>${it.loading ? '<span class="spin sm"></span>' : ''}
-      <button class="pv-tab-x" data-qlx="${it.id}" title="关闭这个标签">${icon('x', 12, 2)}</button>
+      <button class="pv-tab-x" data-qlx="${it.id}" title="${it.agent ? '隐藏这个 agent 窗口（任务不会被关闭，可从最前面的后台角标找回）' : '关闭这个标签'}">${icon('x', 12, 2)}</button>
     </div>`;
   }).join('');
   box.querySelector('.pv-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -49,12 +51,52 @@ function qlCloseItem(it) {
   const idx = ql.items.indexOf(it);
   if (idx < 0) return;
   ql.items.splice(idx, 1);
-  if (it.kind === 'web' && it.hwnd) api.qlClose(it.hwnd);
+  if (it.kind === 'web' && it.hwnd) {
+    if (it.agent) qlToBackground(it); // agent 标签：只隐藏窗口、进后台列表，不杀任务
+    else api.qlClose(it.hwnd);
+  }
   if (ql.activeId === it.id) {
     const next = ql.items[Math.min(idx, ql.items.length - 1)];
     if (next) qlActivate(next);
     else { ql.activeId = null; closePanel(); }
   } else qlRenderTabs();
+  qlRenderBgPop();
+}
+
+// ---------------- 后台窗口（agent 开着、标签被隐藏/淘汰的窗口） ----------------
+// 变体 C：入口是标签行最前面的 🤖 角标（有后台窗口时才出现），点开是浮层列表，可恢复
+function qlBgPop() {
+  const bar = document.querySelector('#side-panel .pv-tabbar');
+  if (!bar) return null;
+  let pop = bar.querySelector('#ql-bg-pop');
+  if (!pop) { pop = document.createElement('div'); pop.id = 'ql-bg-pop'; bar.appendChild(pop); }
+  return pop;
+}
+function qlToBackground(it) {
+  if (it.hwnd) api.qlShow(it.hwnd, false);
+  if (!ql.bg.some(b => String(b.hwnd) === String(it.hwnd))) {
+    ql.bg.push({ hwnd: String(it.hwnd), title: qlTitle(it) });
+  }
+  ql.bgOpen = false;
+}
+function qlRenderBgPop() {
+  const pop = qlBgPop();
+  if (!pop) return;
+  if (!ql.bgOpen || !ql.bg.length) { pop.classList.remove('open'); pop.innerHTML = ''; return; }
+  pop.innerHTML = `<div class="ql-bg-head">后台窗口<span>agent 开着，只是隐藏了标签；任务不会被关闭</span></div>` +
+    ql.bg.map(b => `<button class="ql-bg-item" data-qbr="${esc(b.hwnd)}">${icon('bot', 14)}<span class="pv-tab-text">${esc(b.title)}</span><span class="ql-bg-restore">恢复</span></button>`).join('');
+  pop.classList.add('open');
+  pop.querySelectorAll('[data-qbr]').forEach(el => { el.onclick = () => qlRestoreBg(el.dataset.qbr); });
+}
+function qlRestoreBg(hwnd) {
+  const i = ql.bg.findIndex(b => String(b.hwnd) === String(hwnd));
+  if (i < 0) return;
+  const b = ql.bg.splice(i, 1)[0];
+  ql.bgOpen = false;
+  const it = { id: 'q' + (++ql.seq), kind: 'web', url: '', title: b.title, hwnd: String(b.hwnd), agent: true, loading: false };
+  ql.items.push(it);
+  qlRenderBgPop();
+  qlActivate(it); // 窗口还嵌着、只是隐藏：激活即显示并贴回面板
 }
 
 // ---------------- 文件 ----------------
@@ -102,7 +144,8 @@ async function qlOpenWeb(url) {
   if (act && act.kind === 'start' && panel.open) ql.items.splice(ql.items.indexOf(act), 1, it); // 开始页直接变成这个网页
   else ql.items.push(it);
   const webs = ql.items.filter(i => i.kind === 'web');
-  if (webs.length > QL_MAX_WEB) qlCloseItem(webs[0]);
+  // 超限：先淘汰用户自己开的网页标签；agent 标签最后淘汰，且淘汰也只是隐藏（进后台列表）
+  if (webs.length > QL_MAX_WEB) qlCloseItem(webs.find(i => !i.agent) || webs[0]);
   qlRememberUrl(url);
   qlActivate(it);
   const r = await api.qlOpenWeb(url);
@@ -135,26 +178,17 @@ function qlShowNative(it) {
       <button class="pv-btn" data-w="forward" title="前进">${icon('chevron', 16, 2)}</button>
       <button class="pv-btn" data-w="reload" title="刷新">${icon('refresh', 15)}</button>
       <span class="pv-sep"></span>
-      <button class="pv-btn" data-w="copy" title="复制链接">${icon('copy', 15)}</button>
-      <button class="pv-btn" data-w="ego" title="在完整的 ego 窗口里打开这个链接">${icon('external', 15)}</button>
-      <button class="pv-btn" data-w="popout" title="把这个页面弹出成独立窗口">${icon('expand', 15)}</button>`;
+      <button class="pv-btn" data-w="copy" title="复制链接">${icon('copy', 15)}</button>`;
   }
   ui.actions.onclick = e => {
     const b = e.target.closest('[data-w]');
     if (!b) return;
     const act = b.dataset.w;
     if (act === 'copy') { api.writeClipboard(it.url); toast('已复制链接'); return; }
-    if (act === 'ego') { api.openInEgo(it.url); toast('已在 ego 中打开'); return; }
     if (!it.hwnd) return;
     if (act === 'back') api.qlNav(it.hwnd, 1);
     else if (act === 'forward') api.qlNav(it.hwnd, 2);
     else if (act === 'reload') api.qlNav(it.hwnd, 3);
-    else if (act === 'popout') {
-      api.qlPopout(it.hwnd);
-      it.hwnd = null; // 已经不归我们管了，关标签时不要关掉它
-      qlCloseItem(it);
-      toast('已弹出成独立窗口');
-    }
   };
   ui.toolbar.innerHTML = '';
   const msg = it.loading ? `<div class="pv-miss"><span class="spin"></span>&nbsp; 正在用 ego 打开…</div>`
@@ -230,6 +264,8 @@ async function qlShowStart(it) {
 
 // ---------------- 事件 ----------------
 document.querySelector('#side-panel').addEventListener('click', e => {
+  const bgE = e.target.closest('#ql-bg-entry');
+  if (bgE) { e.stopPropagation(); ql.bgOpen = !ql.bgOpen; qlRenderTabs(); qlRenderBgPop(); return; }
   const x = e.target.closest('[data-qlx]');
   if (x) { e.stopPropagation(); const it = ql.items.find(i => i.id === x.dataset.qlx); if (it) qlCloseItem(it); return; }
   const t = e.target.closest('[data-ql]');
@@ -242,7 +278,13 @@ document.querySelector('#side-panel').addEventListener('auxclick', e => {
 const syncToggle = () => $('#btn-ego').classList.toggle('on', panel.open);
 panel.onOpened = () => { qlRenderTabs(); requestAnimationFrame(syncToggle); };
 panel.onNew = qlNewStart;
-panel.onClosed = () => { for (const x of ql.items) if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); syncToggle(); };
+panel.onClosed = () => { ql.bgOpen = false; for (const x of ql.items) if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); syncToggle(); };
+// 点浮层和角标以外的地方：收起后台窗口浮层
+document.addEventListener('click', e => {
+  if (!ql.bgOpen) return;
+  if (e.target.closest('#ql-bg-pop') || e.target.closest('#ql-bg-entry')) return;
+  ql.bgOpen = false; qlRenderTabs(); qlRenderBgPop();
+}, true);
 
 api.onQlEvent(ev => {
   if (ev.type === 'title') {
@@ -252,10 +294,30 @@ api.onQlEvent(ev => {
       qlRenderTabs();
       if (it.id === ql.activeId && isNative(it)) { const n = document.querySelector('#side-panel .pv-name'); if (n) n.textContent = qlTitle(it); }
     }
+  } else if (ev.type === 'adopted') {
+    // watcher 认领回来的 agent 窗口：认领即隐藏（不让它浮在应用上），点标签才显示+贴面板
+    api.qlShow(ev.hwnd, false);
+    if (ql.items.some(i => String(i.hwnd) === String(ev.hwnd))) return;
+    // 同一个空间 ego 有时会开两个窗口（导航时机不同）：标题相同的只留一个标签
+    const dup = ql.items.find(i => i.agent && i.title === ev.title) || ql.bg.find(b => b.title === ev.title);
+    if (dup) {
+      // 新来的窗口是可见的（在渲染页面）而标签指着藏着的窗口：把标签迁到活窗口上
+      if (ev.visible) {
+        if (dup.hwnd) api.qlShow(dup.hwnd, false);
+        dup.hwnd = String(ev.hwnd);
+        if (ql.items.includes(dup) && ql.activeId === dup.id) { qlPlace(); api.qlShow(dup.hwnd, true); }
+      }
+      return;
+    }
+    ql.bg = ql.bg.filter(b => String(b.hwnd) !== String(ev.hwnd));
+    ql.items.push({ id: 'q' + (++ql.seq), kind: 'web', url: '', title: ev.title || 'agent 任务', hwnd: String(ev.hwnd), agent: true, loading: false });
+    qlRenderTabs();
   } else if (ev.type === 'gone') {
-    const it = ql.items.find(i => i.hwnd === ev.hwnd);
+    ql.bg = ql.bg.filter(b => String(b.hwnd) !== String(ev.hwnd)); // 窗口没了，后台列表同步清掉
+    const it = ql.items.find(i => String(i.hwnd) === String(ev.hwnd));
     if (it) {
       it.hwnd = null;
+      if (it.agent) it.agent = false; // 窗口被 ego 销毁（任务完成等）：直接移除标签，不进后台列表
       qlCloseItem(it);
     }
   } else if (ev.type === 'helper-exit') {

@@ -6,7 +6,8 @@
 #   stdin : <id> <cmd> <args...>
 #   stdout: <id> ok <json>   |   <id> err <message>   |   0 event <json>
 # Commands:
-#   find                                   list ego top-level windows
+#   find                                   list ego top-level windows (visible only)
+#   findfree                               list top-level ego windows NOT claimed by quick-look, hidden included
 #   open   <exe> <args>                     start ego with args, return the hwnd of the new window
 #   attach <child> <parent>                 make <child> a borderless child of <parent>
 #   anchor <child> <right> <top> <bottom> <width>   physical px from the parent's client edges
@@ -75,6 +76,8 @@ public static class EgoHost {
     public string title = "";
   }
   static readonly Dictionary<long, Managed> managed = new Dictionary<long, Managed>();
+  // open 已启动、还没 attach 的窗口：findfree 不能把它们误认成别人的窗口
+  static readonly HashSet<long> pending = new HashSet<long>();
   static readonly object gate = new object();
   static readonly object outLock = new object();
   static TextWriter stdout;
@@ -108,6 +111,23 @@ public static class EgoHost {
     }, IntPtr.Zero);
     return list;
   }
+
+  // ---- 找"无主"的 ego 顶层窗口：和 Find 一样，但不滤隐藏窗口（agent 开的任务空间窗口初始就是隐藏的）----
+  static List<IntPtr> FindAll() {
+    var pids = new HashSet<uint>();
+    foreach (var p in Process.GetProcessesByName("ego")) pids.Add((uint)p.Id);
+    var list = new List<IntPtr>();
+    EnumWindows((h, l) => {
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      if (!pids.Contains(pid) || GetParent(h) != IntPtr.Zero) return true;
+      var cls = new StringBuilder(256); GetClassName(h, cls, 256);
+      if (cls.ToString() != "Chrome_WidgetWin_1") return true;
+      if (Title(h).Length == 0) return true;
+      list.Add(h);
+      return true;
+    }, IntPtr.Zero);
+    return list;
+  }
   static string WinJson(IntPtr h) {
     RECT r; GetWindowRect(h, out r);
     return "{\"hwnd\":\"" + h.ToInt64() + "\",\"title\":\"" + Esc(Title(h)) + "\",\"w\":" + (r.R - r.L) + ",\"h\":" + (r.B - r.T) + "}";
@@ -122,7 +142,7 @@ public static class EgoHost {
     var deadline = DateTime.Now.AddSeconds(15);
     while (DateTime.Now < deadline) {
       Thread.Sleep(80);
-      foreach (var h in Find()) if (!before.Contains(h.ToInt64())) return h;
+      foreach (var h in Find()) if (!before.Contains(h.ToInt64())) { lock (gate) pending.Add(h.ToInt64()); return h; }
     }
     return IntPtr.Zero;
   }
@@ -136,6 +156,7 @@ public static class EgoHost {
         m.style = GetLong(c, GWL_STYLE).ToInt64();
         m.ex = GetLong(c, GWL_EXSTYLE).ToInt64();
         managed[c.ToInt64()] = m;
+        pending.Remove(c.ToInt64());
       }
       m.parent = parent;
       long style = (m.style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD | WS_CLIPSIBLINGS;
@@ -222,6 +243,24 @@ public static class EgoHost {
         var parts = new List<string>(); foreach (var h in Find()) parts.Add(WinJson(h));
         return "[" + string.Join(",", parts) + "]";
       }
+      case "findfree": {
+        // 没被速览窗认领的 ego 顶层窗口（含隐藏的）：agent 用 ego-browser 开的任务空间等。
+        // 自己 open 还没 attach 的在 pending 里、已认领的在 managed 里，都不会误收
+        var parts = new List<string>();
+        var all = FindAll();
+        var dead = new List<long>();
+        lock (gate) {
+          foreach (var k in pending) if (!IsWindow(new IntPtr(k))) dead.Add(k);
+          foreach (var k in dead) pending.Remove(k);
+          foreach (var h in all) {
+            long k = h.ToInt64();
+            if (managed.ContainsKey(k) || pending.Contains(k)) continue;
+            RECT r; GetWindowRect(h, out r);
+            parts.Add("{\"hwnd\":\"" + k + "\",\"title\":\"" + Esc(Title(h)) + "\",\"w\":" + (r.R - r.L) + ",\"h\":" + (r.B - r.T) + ",\"visible\":" + (IsWindowVisible(h) ? "true" : "false") + "}");
+          }
+        }
+        return "[" + string.Join(",", parts) + "]";
+      }
       case "open": {
         var h = Open(a[2], a.Length > 3 ? a[3] : "");
         return h == IntPtr.Zero ? "null" : WinJson(h);
@@ -270,7 +309,7 @@ public static class EgoHost {
       }
       case "closeall": {
         var webs = new List<IntPtr>();
-        lock (gate) { foreach (var kv in managed) webs.Add(kv.Value.hwnd); managed.Clear(); }
+        lock (gate) { foreach (var kv in managed) webs.Add(kv.Value.hwnd); managed.Clear(); pending.Clear(); }
         foreach (var h in webs) { ShowWindow(h, 0); SetParent(h, IntPtr.Zero); PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); }
         return "true";
       }

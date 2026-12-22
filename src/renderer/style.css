@@ -673,7 +673,7 @@ body.col-resizing iframe { pointer-events: none; }
 
 
 /* ---------- 速览窗：标签栏 ---------- */
-.pv-tabbar { height: 40px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 6px; border-bottom: 1px solid var(--border); background: var(--sidebar); }
+.pv-tabbar { height: 40px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 6px; border-bottom: 1px solid var(--border); background: var(--sidebar); position: relative; }
 .pv-tabs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; padding: 4px 0; }
 .pv-tabs::-webkit-scrollbar { height: 0; }
 .pv-tab {
@@ -687,6 +687,26 @@ body.col-resizing iframe { pointer-events: none; }
 .pv-tab-x { width: 20px; height: 20px; border-radius: 5px; display: flex; align-items: center; justify-content: center; color: var(--text-4); opacity: 0; flex-shrink: 0; }
 .pv-tab:hover .pv-tab-x, .pv-tab.active .pv-tab-x { opacity: 1; }
 .pv-tab-x:hover { background: var(--hover); color: var(--text-1); }
+
+/* ---------- 速览窗：agent 标签与后台窗口角标 ---------- */
+/* agent 开的窗口（watcher 认领回来的任务空间）：🤖 图标 + 左侧色条，和用户自己开的网页标签一眼区分 */
+.pv-tab.agent { position: relative; }
+.pv-tab.agent::before { content: ''; position: absolute; left: 0; top: 7px; bottom: 7px; width: 3px; border-radius: 2px; background: var(--clay); }
+.pv-tab.agent svg { color: var(--clay); }
+/* 标签行最前面的后台角标：有后台窗口时才出现 */
+.ql-bg-entry svg { color: var(--clay); }
+.ql-bg-badge { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--clay); color: #fff; font-size: 10.5px; display: inline-flex; align-items: center; justify-content: center; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+/* 后台窗口浮层（挂在 .pv-tabbar 下） */
+#ql-bg-pop { position: absolute; top: calc(100% + 6px); left: 8px; right: 8px; z-index: 60; background: var(--surface-3); border-radius: 10px; box-shadow: var(--shadow-popover); padding: 6px; display: none; max-height: 320px; overflow: auto; }
+#ql-bg-pop.open { display: block; }
+.ql-bg-head { font-size: 11px; color: var(--text-4); font-weight: 600; padding: 6px 8px 4px; display: flex; align-items: baseline; gap: 8px; }
+.ql-bg-head span { font-weight: 400; }
+.ql-bg-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: none; background: transparent; border-radius: 6px; cursor: pointer; font-size: 12px; color: var(--text-2); text-align: left; }
+.ql-bg-item:hover { background: var(--hover); }
+.ql-bg-item svg { color: var(--clay); flex-shrink: 0; }
+.ql-bg-item .pv-tab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ql-bg-restore { margin-left: auto; flex-shrink: 0; font-size: 11px; color: var(--text-3); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface-2); }
+.ql-bg-item:hover .ql-bg-restore { color: var(--text-1); }
 .pv-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .spin.sm { width: 10px; height: 10px; border-width: 1.5px; flex-shrink: 0; }
 .web-slot { position: absolute; inset: 0; background: var(--surface-1); }

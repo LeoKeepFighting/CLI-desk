@@ -734,8 +734,32 @@ ipcMain.on('ql:anchor', (_e, hwnd, rc) => { egoHelper.call('anchor', [hwnd, phys
 ipcMain.on('ql:show', (_e, hwnd, visible) => { egoHelper.call('show', [hwnd, visible ? 1 : 0]); });
 ipcMain.on('ql:nav', (_e, hwnd, n) => { egoHelper.call('appcmd', [hwnd, n]); });
 ipcMain.handle('ql:close', (_e, hwnd) => egoHelper.call('close', [hwnd]));
-ipcMain.handle('ql:popout', (_e, hwnd) => egoHelper.call('detach', [hwnd]));
 app.on('will-quit', () => { if (egoHelper.proc) try { egoHelper.proc.kill(); } catch { } });
+
+// ---------- agent 窗口自动认领 ----------
+// agent 用 ego-browser CLI 在同一个 ego 实例里开页面：每个任务空间对应一个（初始隐藏的）顶层窗口，
+// 页面上桌面不出现独立窗口。这里定期找"没被速览窗认领的 ego 顶层窗口"（findfree 含隐藏窗口），
+// 嵌成本窗口的子窗口，并通知渲染进程加一个速览标签（不抢焦点、不弹面板）。
+// 速览窗自己开的窗口记在助手的 pending/managed 里，不会被误收；
+// agent 完成任务后 ego 自己销毁窗口，助手报 gone，渲染进程随之关掉标签。
+let qlAdopting = false;
+setInterval(async () => {
+  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+  if (qlAdopting) return;
+  qlAdopting = true;
+  try {
+    const r = await egoHelper.call('findfree', [], 8000);
+    if (!r.ok || !Array.isArray(r.data) || !r.data.length) return;
+    // ego 异常重启时的默认窗口（新标签页 / 恢复页面询问）不是 agent 任务空间，不收
+    const SKIP = new Set(['新标签页', '要恢复页面吗']);
+    for (const w of r.data) {
+      if (SKIP.has(cleanTitle(w.title))) continue;
+      const a = await egoHelper.call('attach', [w.hwnd, hostHwnd()]);
+      if (!a.ok) continue;
+      send('ql:event', { type: 'adopted', hwnd: w.hwnd, title: cleanTitle(w.title), visible: !!w.visible });
+    }
+  } catch { } finally { qlAdopting = false; }
+}, 1500);
 
 // ---------- 配置 / 杂项 ----------
 ipcMain.handle('config:set', (_e, patch) => {
@@ -817,46 +841,21 @@ function createWindow() {
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
   });
-  // 关闭流程:Strata 在跑 → 知情弹窗(停止引擎并关闭 / 取消);已停 → 直接关,顺带清 Hindsight 孤儿
-  let reallyClose = false;
+  // 关闭流程:点关闭 = 收进托盘,应用/引擎/会话全部留后台继续跑;
+  // 真实退出只从托盘菜单"退出 CLI-desk"(quitApp 置 appQuitting 后 close 才放行)。
+  // 要停引擎用侧边栏的停止按钮。
+  let egoReleased = false;
   win.on('close', e => {
-    if (reallyClose) return;
-    const snap = svcManager.snapshot();
-    if (services.strataActive(snap)) {
-      const r = dialog.showMessageBoxSync(win, {
-        type: 'question',
-        buttons: ['取消', '停止引擎并关闭'],
-        defaultId: 0,
-        cancelId: 0,
-        title: '确认关闭',
-        message: 'Strata 引擎正在运行或启动中。',
-        detail: terms.size > 0
-          ? `还有 ${terms.size} 个会话在运行，关闭应用会中断它们。`
-          : '停止引擎会连带停止 Hindsight。',
-      });
-      if (r === 0) { e.preventDefault(); return; }
-      // 关闭路径不受停止守卫阻挡:会话随应用一起关,这是知情选择
+    if (!appQuitting) {
       e.preventDefault();
-      svcManager.stop('strata').catch(() => { }).finally(() => { reallyClose = true; win.close(); });
+      win.hide();
       return;
     }
-    if (terms.size > 0) {
-      const r = dialog.showMessageBoxSync(win, {
-        type: 'question',
-        buttons: ['关闭', '取消'],
-        defaultId: 1,
-        cancelId: 1,
-        title: '确认关闭',
-        message: `还有 ${terms.size} 个会话在运行，关闭窗口会结束它们。`,
-        detail: '对话记录已经保存，之后可以在侧边栏里点开接着聊。',
-      });
-      if (r === 1) { e.preventDefault(); return; }
-    }
-    if (services.hindsightOrphan(snap)) svcManager.stop('hindsight').catch(() => { });
-    // 速览窗里嵌着的专用 ego 窗口：先解开再关掉，别让它们跟着本窗口被硬销毁
-    if (egoHelper.proc) {
+    // 真实退出:速览窗里嵌着的专用 ego 窗口先解开,别让它们跟着本窗口被硬销毁
+    if (egoHelper.proc && !egoReleased) {
       e.preventDefault();
-      egoHelper.call('closeall', [], 1500).finally(() => { reallyClose = true; win.close(); });
+      egoReleased = true;
+      egoHelper.call('closeall', [], 1500).finally(() => { win.close(); });
     }
   });
 }

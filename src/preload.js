@@ -22,7 +22,6 @@ contextBridge.exposeInMainWorld('api', {
   qlShow: (hwnd, visible) => ipcRenderer.send('ql:show', hwnd, visible),
   qlNav: (hwnd, n) => ipcRenderer.send('ql:nav', hwnd, n),
   qlClose: hwnd => ipcRenderer.invoke('ql:close', hwnd),
-  qlPopout: hwnd => ipcRenderer.invoke('ql:popout', hwnd),
   onQlEvent: cb => ipcRenderer.on('ql:event', (_e, ev) => cb(ev)),
   onQlOpenUrl: cb => ipcRenderer.on('ql:openUrl', (_e, url) => cb(url)),
   openInEgo: url => ipcRenderer.invoke('link:openInEgo', url),
