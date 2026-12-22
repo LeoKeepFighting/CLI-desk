@@ -1392,27 +1392,44 @@ function hindsightPanelHTML(d) {
   return head + grid + banks + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
-// ---- Clash 状态栏(侧边栏,项目列表下方)----
-// 未启动 → 显示"Clash 服务未启动",点击启动;已启动 → 显示当前选择的主组节点+延迟(每5s实测),点击打开 Verge 主界面。
+// ---- Clash 状态栏 + 管理面板(侧边栏,项目列表下方) ----
+// 未启动 → 红点"Clash 服务未启动",点击启动(fork 新增 --lightweight 参数,冷启动直达轻量模式);
+// 已启动 → 绿点显示当前主组节点+延迟(每5s读取),点击展开/收起管理面板。
+// 面板:系统代理开关、代理模式、订阅切换(下拉)、节点切换、打开/停止 Verge。
+// 系统代理与订阅切换走 fork 内嵌端点(/commands/*,旧构建 404 → 置灰降级);模式与节点切换走 mihomo 命名管道。
 let clashMini = { group: null, node: null, delay: null, err: '' };
+let clashProxies = null; // 最新 /proxies 的 data.proxies,状态栏与面板共用
+const clashPS = {
+  open: false, mode: null, sysproxyEnable: null, capable: null,
+  subs: [], subCurrent: null, group: null,
+  delayCache: {}, delayAt: 0, delaysRunning: false,
+  sigSub: '', sigGroup: '', sigNodes: '',
+};
 
 // 主组启发式:名字含"节点选择"/"PROXY"的选择组优先,否则第一个 Selector 组
 function pickMainGroup(proxies) {
-  const GROUP_TYPES = ['Selector', 'URLTest', 'Fallback', 'LoadBalance'];
-  const groups = Object.entries(proxies || {}).filter(([, p]) => GROUP_TYPES.includes(p.type));
+  const groups = Object.entries(proxies || {}).filter(([, p]) => clashGroupTypes().includes(p.type));
   return (groups.find(([n]) => /节点选择|^PROXY$/i.test(n)) || groups.find(([n]) => /选择/.test(n)) || groups.find(([, p]) => p.type === 'Selector') || groups[0] || [null, null])[0];
 }
+function clashGroupTypes() { return ['Selector', 'URLTest', 'Fallback', 'LoadBalance']; }
 
 async function refreshClashMini() {
   const st = (svcState && svcState.clash) || { state: 'unknown' };
-  if (st.state !== 'up') { clashMini = { group: null, node: null, delay: null, err: '' }; renderClashBar(); return; }
+  if (st.state !== 'up') {
+    clashMini = { group: null, node: null, delay: null, err: '' };
+    clashProxies = null;
+    renderClashBar();
+    if (clashPS.open) renderClashPanel();
+    return;
+  }
   try {
     const px = await api.clashApi('GET', '/proxies');
-    if (!px.ok) { clashMini.err = px.error || ''; renderClashBar(); return; }
-    const gname = pickMainGroup(px.data && px.data.proxies);
-    const g = gname && px.data.proxies[gname];
+    if (!px.ok) { clashMini.err = px.error || ''; clashProxies = null; renderClashBar(); if (clashPS.open) refreshClashPanelLive(); return; }
+    clashProxies = (px.data && px.data.proxies) || null;
+    const gname = pickMainGroup(clashProxies);
+    const g = gname && clashProxies[gname];
     const node = g && g.now;
-    if (!node) { clashMini = { group: gname, node: null, delay: null, err: '' }; renderClashBar(); return; }
+    if (!node) { clashMini = { group: gname, node: null, delay: null, err: '' }; renderClashBar(); if (clashPS.open) refreshClashPanelLive(); return; }
     // 换组或换节点时清掉旧延迟
     if (clashMini.node !== node) clashMini.delay = null;
     clashMini.group = gname; clashMini.node = node;
@@ -1422,42 +1439,286 @@ async function refreshClashMini() {
     const d = await api.clashApi('GET', '/proxies/' + encodeURIComponent(node));
     const hist = d.ok && d.data && Array.isArray(d.data.history) ? d.data.history : null;
     const last = hist && hist.length ? hist[hist.length - 1] : null;
-    clashMini.delay = last && typeof last.delay === 'number' ? last.delay : null;
+    // mihomo history 里 delay=0 表示测试失败/超时,不是真正的 0ms
+    clashMini.delay = last && typeof last.delay === 'number' && last.delay > 0 ? last.delay : null;
     if (!d.ok) clashMini.err = d.error || '';
   } catch { clashMini.err = '连接失败'; }
   renderClashBar();
+  if (clashPS.open) refreshClashPanelLive();
 }
 
 function renderClashBar() {
   const bar = $('#clash-bar');
   if (!bar) return;
   bar.classList.remove('hidden');
+  const chev = '<span class="clash-chev">▾</span>';
   const st = (svcState && svcState.clash) || { state: 'unknown' };
   if (st.state !== 'up') {
     const label = st.state === 'starting' ? '启动中…' : 'Clash 服务未启动';
-    bar.title = st.state === 'starting' ? '正在启动 Clash Verge…' : '点击启动 Clash Verge';
-    bar.innerHTML = `<span class="clash-dot ${st.state === 'starting' ? 'yellow' : 'red'}"></span><span class="clash-label">${esc(label)}</span>`;
+    bar.title = st.state === 'starting' ? '正在启动 Clash Verge…' : '点击启动 Clash Verge(轻量模式)';
+    bar.innerHTML = `<span class="clash-dot ${st.state === 'starting' ? 'yellow' : 'red'}"></span><span class="clash-label">${esc(label)}</span>${chev}`;
     return;
   }
   const node = clashMini.node;
   const ms = clashMini.delay;
-  const delayCls = ms == null ? 'na' : ms < 200 ? 'ok' : ms <= 500 ? 'mid' : 'bad';
-  const delayText = ms != null ? ms + 'ms' : (clashMini.err ? '超时' : '未测');
-  bar.title = clashMini.group ? `代理组:${clashMini.group}${clashMini.err ? ' · ' + clashMini.err : ''}` : 'Clash Verge';
-  bar.innerHTML = `<span class="clash-dot green"></span><span class="clash-label">${esc(node || '—')}</span><span class="clash-delay ${delayCls}">${esc(delayText)}</span>`;
+  const delayCls = ms == null ? 'bad' : ms < 200 ? 'ok' : ms <= 500 ? 'mid' : 'bad';
+  const delayText = ms != null ? ms + 'ms' : (clashMini.err ? '超时' : '超时');
+  // 圆点颜色跟随延迟:无延迟/超时→红,<500ms→黄,≤200ms→绿
+  const dotCls = ms == null ? 'red' : ms <= 200 ? 'green' : 'yellow';
+  bar.title = (clashMini.group ? `代理组:${clashMini.group}${clashMini.err ? ' · ' + clashMini.err : ''} · ` : '') + '点击展开管理面板';
+  bar.innerHTML = `<span class="clash-dot ${dotCls}"></span><span class="clash-label">${esc(node || '—')}</span><span class="clash-delay ${delayCls}">${esc(delayText)}</span>${chev}`;
+}
+
+function setClashPanel(open) {
+  clashPS.open = open;
+  const p = $('#clash-panel'), bar = $('#clash-bar');
+  if (!p || !bar) return;
+  p.classList.toggle('hidden', !open);
+  bar.classList.toggle('expanded', open);
+  if (open) loadClashPanel();
 }
 
 $('#clash-bar').addEventListener('click', async () => {
   const st = (svcState && svcState.clash) || { state: 'unknown' };
   if (st.state !== 'up') {
     if (st.state === 'starting') return;
-    toast('正在启动 Clash Verge…');
+    toast('正在启动 Clash Verge(轻量模式)…');
     await api.svcStart('clash');
     svcState = await api.svcGet(); renderSvcNav(); applySvcGate(); renderClashBar();
+    setClashPanel(true);
+    return;
+  }
+  setClashPanel(!clashPS.open);
+});
+
+// ---------- 管理面板 ----------
+
+async function loadClashPanel() {
+  renderClashPanel();
+  const [prof, panel] = await Promise.all([api.clashProfiles(), api.clashPanelState()]);
+  if (prof && prof.ok) { clashPS.subs = prof.subs || []; clashPS.subCurrent = prof.current || null; }
+  if (panel && panel.ok) { clashPS.sysproxyEnable = panel.sysproxyEnable; clashPS.capable = panel.capable; }
+  const cfg = await api.clashApi('GET', '/configs');
+  if (cfg.ok && cfg.data && cfg.data.mode) clashPS.mode = cfg.data.mode;
+  if (!clashPS.open) return;
+  renderClashPanel();
+  refreshNodeDelays(true);
+}
+
+// 面板打开期间每 5s 跟随 refreshClashMini 调用:刷新模式,延迟数据超过 30s 才重测
+async function refreshClashPanelLive() {
+  const cfg = await api.clashApi('GET', '/configs');
+  if (cfg.ok && cfg.data && cfg.data.mode) clashPS.mode = cfg.data.mode;
+  renderClashPanel();
+  if (Date.now() - clashPS.delayAt > 30000) refreshNodeDelays(false);
+}
+
+function nodeDelayHTML(name) {
+  const c = clashPS.delayCache[name];
+  const ms = c && typeof c.ms === 'number' && c.ms > 0 ? c.ms : null; // delay=0 → 超时,不算有效
+  const cls = ms == null ? 'bad' : ms < 200 ? 'ok' : ms <= 500 ? 'mid' : 'bad';
+  return `<span class="node-delay ${cls}">${ms != null ? ms + 'ms' : '超时'}</span>`;
+}
+
+function renderClashPanel() {
+  const p = $('#clash-panel');
+  if (!p || !clashPS.open) return;
+  const up = ((svcState && svcState.clash) || {}).state === 'up';
+  p.classList.toggle('disabled', !up);
+
+  // 系统代理(旧构建 capable===false → 置灰)
+  const sw = $('#sw-proxy');
+  sw.classList.toggle('on', !!clashPS.sysproxyEnable);
+  sw.title = clashPS.capable === false ? '当前 Verge 版本过旧,不支持切换系统代理'
+    : clashPS.sysproxyEnable ? '已开启,点击关闭' : '已关闭,点击开启';
+
+  // 代理模式
+  document.querySelectorAll('#seg-mode button').forEach(b => b.classList.toggle('active', b.dataset.mode === clashPS.mode));
+
+  // 订阅下拉(profiles.yaml 的 remote 项;签名变了才重建,避免打断用户操作)
+  const subSel = $('#sub-select');
+  const sigSub = clashPS.subs.map(s => s.uid + '|' + s.name).join(',') + '#' + clashPS.subCurrent;
+  if (sigSub !== clashPS.sigSub) {
+    clashPS.sigSub = sigSub;
+    subSel.innerHTML = clashPS.subs.length
+      ? clashPS.subs.map(s => `<option value="${esc(s.uid)}"${s.uid === clashPS.subCurrent ? ' selected' : ''}>${esc(s.name)}${s.uid === clashPS.subCurrent ? '(当前)' : ''}</option>`).join('')
+      : '<option value="">未找到订阅</option>';
+    subSel.disabled = !up;
+  }
+  $('#sub-count').textContent = clashPS.subs.length ? clashPS.subs.length + ' · 仅切换' : '';
+
+  // 节点分组下拉
+  const grpSel = $('#group-select');
+  const groups = Object.entries(clashProxies || {}).filter(([, v]) => clashGroupTypes().includes(v.type));
+  const curGroup = (clashPS.group && clashProxies && clashProxies[clashPS.group])
+    ? clashPS.group : pickMainGroup(clashProxies || {});
+  const sigGroup = curGroup + '|' + groups.map(([n]) => n).join(',');
+  if (sigGroup !== clashPS.sigGroup) {
+    clashPS.sigGroup = sigGroup;
+    grpSel.innerHTML = groups.length
+      ? groups.map(([n]) => `<option value="${esc(n)}"${n === curGroup ? ' selected' : ''}>${esc(n)}</option>`).join('')
+      : '<option value="">暂无分组</option>';
+    grpSel.disabled = !up;
+  }
+
+  // 节点列表(all 由 mihomo /proxies 顶层响应携带;签名含当前节点与延迟,变化才重建)
+  // 按延迟从低到高自动排序,未测/超时排最后
+  const list = $('#node-list');
+  const g = curGroup && clashProxies ? clashProxies[curGroup] : null;
+  const delayOf = n => { const c = clashPS.delayCache[n]; return c && typeof c.ms === 'number' ? c.ms : Infinity; };
+  const nodes = (g && Array.isArray(g.all) ? g.all : []).slice().sort((a, b) => delayOf(a) - delayOf(b));
+  const now = g && g.now;
+  const sigNodes = curGroup + '|' + nodes.join(',') + '|' + (now || '') + '|' + nodes.map(n => (clashPS.delayCache[n] && clashPS.delayCache[n].ms) || '').join(',');
+  if (sigNodes !== clashPS.sigNodes) {
+    clashPS.sigNodes = sigNodes;
+    list.innerHTML = nodes.length
+      ? nodes.map(n => `<div class="node-item${n === now ? ' active' : ''}" data-node="${esc(n)}"><span class="node-radio"></span><span>${esc(n)}</span>${nodeDelayHTML(n)}</div>`).join('')
+      : `<div class="cp-row" style="color:var(--text-4)">${up ? '暂无节点' : '等待 Clash 启动…'}</div>`;
+  }
+}
+
+// 节点延迟:只读 Verge 周期测试留下的 history(sidecar 内核按需测试是 no-op,实测 0ms 无新记录;
+// verge 自己约每 5 分钟测一轮并写入 history),30s 重读一轮并重新排序;6 并发
+async function refreshNodeDelays(force) {
+  if (!clashPS.open || !clashProxies || clashPS.delaysRunning) return;
+  const curGroup = (clashPS.group && clashProxies[clashPS.group]) ? clashPS.group : pickMainGroup(clashProxies);
+  const g = curGroup && clashProxies[curGroup];
+  const nodes = g && Array.isArray(g.all) ? g.all.slice(0, 120) : [];
+  if (!nodes.length) return;
+  const now = Date.now();
+  const todo = force ? nodes : nodes.filter(n => {
+    const c = clashPS.delayCache[n];
+    return !c || now - c.t > 30000;
+  });
+  if (!todo.length) return;
+  clashPS.delayAt = now;
+  clashPS.delaysRunning = true;
+  let i = 0;
+  async function worker() {
+    while (i < todo.length) {
+      const n = todo[i++];
+      try {
+        const d = await api.clashApi('GET', '/proxies/' + encodeURIComponent(n));
+        const hist = d.ok && d.data && Array.isArray(d.data.history) ? d.data.history : null;
+        const last = hist && hist.length ? hist[hist.length - 1] : null;
+        clashPS.delayCache[n] = { ms: last && typeof last.delay === 'number' && last.delay > 0 ? last.delay : null, t: Date.now() };
+      } catch { /* 保留旧值 */ }
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(6, todo.length) }, worker));
+  } finally {
+    clashPS.delaysRunning = false;
+    if (clashPS.open) renderClashPanel();
+  }
+}
+
+// 系统代理开关
+$('#sw-proxy').addEventListener('click', async () => {
+  if (clashPS.capable === false) { toast('当前 Verge 版本过旧,不支持切换系统代理'); return; }
+  const want = !clashPS.sysproxyEnable;
+  const r = await api.clashSysproxy(want);
+  if (r && r.ok) {
+    toast(want ? '系统代理已开启' : '系统代理已关闭');
+    const p = await api.clashPanelState(); // 以注册表为准回读真实状态
+    if (p && p.ok) clashPS.sysproxyEnable = p.sysproxyEnable;
   } else {
-    await api.clashOpen(); // 已启动 → 唤起 Verge 主窗口
+    toast(r && r.status === 404 ? '切换失败(Verge 版本过旧)' : '切换失败:' + ((r && (r.error || r.status)) || '未知'));
+  }
+  renderClashPanel();
+});
+
+// 代理模式(规则/全局/直连)
+$('#seg-mode').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-mode]');
+  if (!btn) return;
+  const mode = btn.dataset.mode;
+  if (mode === clashPS.mode) return;
+  const r = await api.clashApi('PATCH', '/configs', { mode });
+  if (r && r.ok) { clashPS.mode = mode; toast('代理模式 → ' + btn.textContent); }
+  else toast('切换失败:' + ((r && (r.error || r.status)) || '未知'));
+  renderClashPanel();
+});
+
+// 订阅切换(fork /commands/profile;只切不增删)
+$('#sub-select').addEventListener('change', async (e) => {
+  const uid = e.target.value;
+  if (!uid || uid === clashPS.subCurrent) return;
+  const r = await api.clashSwitchProfile(uid);
+  if (r && r.ok) {
+    toast('订阅已切换,应用中…');
+    clashPS.subCurrent = uid;
+    clashPS.group = null; clashPS.delayCache = {};
+    renderClashPanel();
+    // verge 应用订阅需要一点时间,2s 后重拉状态与面板
+    setTimeout(async () => { await refreshClashMini(); if (clashPS.open) await loadClashPanel(); }, 2000);
+  } else {
+    toast(r && r.status === 404 ? '切换失败(Verge 版本过旧)' : '切换失败:' + ((r && (r.error || r.status)) || '未知'));
+    e.target.value = clashPS.subCurrent; // 失败回退:签名没变重建会跳过,手动还原选中项
+    renderClashPanel();
   }
 });
+
+// 订阅更新(fork /commands/update,复用 verge 官方更新逻辑;旧构建 404 → 提示)
+$('#btn-update-sub').addEventListener('click', async () => {
+  const uid = clashPS.subCurrent || $('#sub-select').value || '';
+  if (!uid) return;
+  toast('订阅更新中…');
+  const r = await api.clashUpdateProfile(uid);
+  if (r && r.ok) {
+    toast('订阅已更新');
+    // verge 下载+应用需要一点时间,稍后重拉订阅列表与节点
+    setTimeout(async () => { await refreshClashMini(); if (clashPS.open) await loadClashPanel(); }, 2500);
+  } else {
+    toast(r && r.status === 404 ? '更新失败(Verge 版本过旧)' : '更新失败:' + ((r && (r.error || r.body || r.status)) || '未知'));
+  }
+});
+
+// 节点分组切换
+$('#group-select').addEventListener('change', (e) => {
+  clashPS.group = e.target.value || null;
+  renderClashPanel();
+  refreshNodeDelays(false);
+});
+
+// 节点切换(mihomo PUT /proxies/{group})
+$('#node-list').addEventListener('click', async (e) => {
+  const item = e.target.closest('.node-item');
+  if (!item) return;
+  const name = item.dataset.node;
+  const gname = (clashPS.group && clashProxies && clashProxies[clashPS.group]) ? clashPS.group : pickMainGroup(clashProxies || {});
+  const g = gname && clashProxies ? clashProxies[gname] : null;
+  if (!g || g.now === name) return;
+  const r = await api.clashApi('PUT', '/proxies/' + encodeURIComponent(gname), { name });
+  if (r && r.ok) {
+    toast('节点已切换 → ' + name);
+    g.now = name; // 乐观更新,下一轮 5s 轮询会校准
+    clashMini.node = name; clashMini.delay = null;
+    clashPS.sigNodes = '';
+    renderClashBar(); renderClashPanel();
+  } else {
+    toast('切换失败:' + ((r && (r.error || r.status)) || '未知'));
+  }
+});
+
+// 打开 Verge 窗口(轻量模式下唤起主窗口)/ 未启动时先启动
+$('#btn-open').addEventListener('click', async () => {
+  const st = (svcState && svcState.clash) || { state: 'unknown' };
+  if (st.state === 'up') { await api.clashOpen(); toast('已唤起 Verge 窗口'); }
+  else if (st.state !== 'starting') {
+    toast('正在启动 Clash Verge(轻量模式)…');
+    await api.svcStart('clash');
+    svcState = await api.svcGet(); renderSvcNav(); applySvcGate(); renderClashBar();
+  }
+});
+
+// 停止 Verge(killImages,与侧边栏服务卡一致)
+$('#btn-stop').addEventListener('click', async () => {
+  const r = await api.svcStop('clash');
+  toast(r && r.ok ? '已停止 Clash Verge' : '停止失败');
+  svcState = await api.svcGet(); renderSvcNav(); applySvcGate(); renderClashBar(); renderClashPanel();
+});
+
 setInterval(refreshClashMini, 5000);
 
 function bindSvcButtons() {

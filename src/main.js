@@ -1,5 +1,5 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, nativeTheme, protocol, net, screen } = require('electron');
-const { spawn } = require('child_process');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, nativeTheme, protocol, net, screen, Tray, nativeImage } = require('electron');
+const { spawn, spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const path = require('path');
 const fs = require('fs');
@@ -298,7 +298,80 @@ ipcMain.handle('pty:kill', (_e, termId) => {
 });
 
 // ---------- 后台服务(Strata / Hindsight) ----------
-const svcManager = services.createManager({ onEvent: s => send('svc:status', s) });
+// 生命周期日志:启动序列/spawn/收养/超时/停止都记一行,出"引擎没拉起"类问题时可追溯。
+// 放在项目目录(logs/ 已进 .git/info/exclude),不写 C 盘。
+const SVC_LOG_FILE = path.join(__dirname, '..', 'logs', 'svc.log');
+function svcLog(msg) {
+  try {
+    fs.mkdirSync(path.dirname(SVC_LOG_FILE), { recursive: true });
+    fs.appendFileSync(SVC_LOG_FILE, `[${new Date().toISOString()}] ${msg}\n`);
+  } catch { /* 日志失败不影响主流程 */ }
+}
+const svcManager = services.createManager({ onEvent: s => { send('svc:status', s); rebuildTrayMenu(); }, log: svcLog });
+
+// ---------- 系统托盘 ----------
+// 关闭窗口 = 收进托盘(应用/引擎/会话都留后台),退出只能从托盘菜单;
+// 托盘菜单带 Strata/Hindsight 状态行(svc 状态变化时重建)。
+let tray = null;
+let appQuitting = false; // true 时窗口 close 不再拦截隐藏,走真实退出
+
+function svcStateLabel(snap, which) {
+  const s = snap[which].state;
+  return s === 'up' ? '运行中' : s === 'starting' ? '启动中' : s === 'error' ? '启动失败' : '未启动';
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const snap = svcManager.snapshot();
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '显示主窗口', click: () => showMainWindow() },
+    { type: 'separator' },
+    { label: `Strata:${svcStateLabel(snap, 'strata')}`, enabled: false },
+    { label: `Hindsight:${svcStateLabel(snap, 'hindsight')}`, enabled: false },
+    { type: 'separator' },
+    { label: '重启 CLI-desk', click: () => restartApp() },
+    { label: '退出 CLI-desk', click: () => quitApp() },
+  ]));
+}
+
+function showMainWindow() {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+async function quitApp() {
+  appQuitting = true;
+  if (tray) { tray.destroy(); tray = null; }
+  // 托盘退出 = 完全退出:引擎也停掉(停 Strata 会级联停 Hindsight)。
+  // 点 X 收进托盘不同——那种情况下引擎继续跑。
+  try { await svcManager.stop('strata'); } catch { }
+  const win = BrowserWindow.getAllWindows()[0];
+  if (win) win.close(); // → close 放行 → window-all-closed 清会话 → app.quit()
+  else app.quit();
+}
+
+function restartApp() {
+  // 重启 = 重新加载应用代码(改完 main.js/renderer 后用这个生效)。
+  // 与"退出"不同:引擎不停,下次启动直接 adopt——快,也不打断正在跑的任务。
+  appQuitting = true;
+  if (tray) { tray.destroy(); tray = null; }
+  app.relaunch({ args: [app.getAppPath()] });
+  app.quit(); // → close 放行 → window-all-closed 清会话 → 退出后自动重新拉起
+}
+
+function createTray() {
+  if (tray) return;
+  // Windows 托盘用 .ico(多尺寸内嵌,高 DPI 下不糊)
+  const img = nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'icon.ico'));
+  svcLog(`tray: icon ${img.isEmpty() ? 'EMPTY(路径失效!)' : img.getSize().width + 'x' + img.getSize().height}`);
+  tray = new Tray(img);
+  tray.setToolTip('CLI-desk');
+  rebuildTrayMenu();
+  tray.on('click', showMainWindow);
+}
 
 ipcMain.handle('svc:get', () => svcManager.snapshot());
 ipcMain.handle('svc:start', (_e, which) => svcManager.start(which));
@@ -409,6 +482,92 @@ ipcMain.handle('clash:open', () => {
     return { ok: true };
   } catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
 });
+
+// ---------- Clash 管理面板(verge 内嵌服务端点 + 本地状态) ----------
+// verge 主实例启动内嵌 warp server 时写 singleton-instance.json(port+token);
+// /commands/sysproxy 与 /commands/profile 是 fork 新增端点(旧构建回 404)。
+const VERGE_DIR = path.join(process.env.APPDATA || os.homedir(), 'io.github.clash-verge-rev.clash-verge-rev');
+
+function vergeInstance() {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(VERGE_DIR, 'singleton-instance.json'), 'utf8'));
+    return j && j.port && j.token ? j : null;
+  } catch { return null; }
+}
+
+async function vergeCommand(queryPath) {
+  const inst = vergeInstance();
+  if (!inst) return { ok: false, error: 'verge 内嵌服务未就绪(Verge 在跑吗?)' };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(`http://127.0.0.1:${inst.port}${queryPath}`, {
+      headers: { 'x-instance-token': inst.token },
+      signal: ctrl.signal,
+    });
+    const body = await res.text();
+    return { ok: res.ok, status: res.status, body };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
+  } finally { clearTimeout(timer); }
+}
+
+// 系统代理真实状态以注册表为准(verge 之外手动改系统代理也能反映)
+function registryProxyEnable() {
+  try {
+    const r = spawnSync('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyEnable'],
+      { windowsHide: true, encoding: 'utf8', timeout: 4000 });
+    const m = String((r && r.stdout) || '').match(/ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/);
+    return m ? m[1] !== '0' : null;
+  } catch { return null; }
+}
+
+// 订阅列表:解析 profiles.yaml(verge 机器生成,格式稳定),只回 remote 类型(用户订阅);
+// merge/script 等增强占位项 verge 会自动重建,不进列表
+ipcMain.handle('clash:profiles', () => {
+  try {
+    const text = fs.readFileSync(path.join(VERGE_DIR, 'profiles.yaml'), 'utf8');
+    let current = null, item = null;
+    const items = [];
+    for (const line of text.split(/\r?\n/)) {
+      let m;
+      if ((m = line.match(/^current:\s*(.+)$/))) { current = m[1].trim(); continue; }
+      if (/^items:/.test(line)) continue;
+      if ((m = line.match(/^- uid:\s*(.+)$/))) { item = { uid: m[1].trim(), type: '', name: '' }; items.push(item); continue; }
+      if (item && (m = line.match(/^  (type|name):\s*(.+)$/))) { item[m[1]] = m[2].trim(); continue; }
+      if (/^[^\s]/.test(line)) item = null; // 到了别的顶层键,停止收集
+    }
+    const subs = items.filter(it => it.type === 'remote')
+      .map(it => ({ uid: it.uid, name: it.name && it.name !== 'null' ? it.name : it.uid }));
+    return { ok: true, current, subs };
+  } catch (e) { return { ok: false, error: String((e && e.message) || e) }; }
+});
+
+// 面板状态:系统代理开关(注册表)+ fork 端点能力探测。
+// 探测用无参 GET /commands/sysproxy:新构建有路由但缺参 → 400;旧构建无路由 → 404。无副作用。
+ipcMain.handle('clash:panelState', async () => {
+  const sysproxyEnable = registryProxyEnable();
+  let capable = null; // null = 未知(verge 没跑或未就绪)
+  const inst = vergeInstance();
+  if (inst) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      const res = await fetch(`http://127.0.0.1:${inst.port}/commands/sysproxy`, {
+        headers: { 'x-instance-token': inst.token }, signal: ctrl.signal,
+      });
+      if (res.status === 400) capable = true;       // 路由存在,缺查询参数被拒
+      else if (res.status === 404) capable = false; // 旧构建,无此路由
+    } catch { /* 保持未知 */ } finally { clearTimeout(timer); }
+  }
+  return { ok: true, sysproxyEnable, capable };
+});
+
+ipcMain.handle('clash:sysproxy', (_e, on) => vergeCommand(`/commands/sysproxy?on=${on ? 'true' : 'false'}`));
+ipcMain.handle('clash:profile', (_e, uid) => vergeCommand(`/commands/profile?uid=${encodeURIComponent(String(uid || ''))}`));
+
+// 订阅更新:fork 新增端点,复用 verge 官方更新逻辑(下载+校验+应用);旧构建回 404
+ipcMain.handle('clash:updateProfile', (_e, uid) => vergeCommand(`/commands/update?uid=${encodeURIComponent(String(uid || ''))}`));
 
 // ---------- 会话列表 ----------
 function buildState() {
@@ -865,6 +1024,7 @@ if (process.platform === 'win32') app.setAppUserModelId('cli-desk');
 app.whenReady().then(() => {
   registerFileProtocol();
   createWindow();
+  createTray();
   startWatch();
   pruneStatuslineCache();
   watchUsage();

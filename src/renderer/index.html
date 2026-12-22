@@ -22,6 +22,38 @@
       <div id="svc-nav"></div>
       <div class="section-head" id="section-head"></div>
       <div id="tree"></div>
+      <div id="clash-panel" class="hidden">
+        <div class="cp-section">
+          <div class="cp-row">
+            <span>系统代理</span>
+            <span class="switch" id="sw-proxy" title="切换 Windows 系统代理"></span>
+          </div>
+          <div class="cp-row">
+            <span>代理模式</span>
+            <span class="seg" id="seg-mode">
+              <button data-mode="rule">规则</button>
+              <button data-mode="global">全局</button>
+              <button data-mode="direct">直连</button>
+            </span>
+          </div>
+        </div>
+        <div class="cp-section">
+          <div class="cp-head"><span>订阅</span><span id="sub-count"></span></div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select class="group-select" id="sub-select" style="margin-bottom:0; flex:1;"></select>
+            <button class="cp-btn" id="btn-update-sub" style="flex:none; width:auto; padding:0 10px;" title="重新下载并应用当前订阅">⟳ 更新</button>
+          </div>
+        </div>
+        <div class="cp-section">
+          <div class="cp-head"><span>节点</span></div>
+          <select class="group-select" id="group-select"></select>
+          <div id="node-list"></div>
+        </div>
+        <div class="cp-foot">
+          <button class="cp-btn" id="btn-open">⧉ 打开 Verge 窗口</button>
+          <button class="cp-btn danger" id="btn-stop">■ 停止 Verge</button>
+        </div>
+      </div>
       <div id="clash-bar" class="hidden"></div>
       <div id="usage"></div>
       <div id="side-foot"></div>

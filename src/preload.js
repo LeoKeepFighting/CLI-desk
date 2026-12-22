@@ -53,4 +53,10 @@ contextBridge.exposeInMainWorld('api', {
   // Clash(mihomo 命名管道 API):切节点/切模式/看连接
   clashApi: (method, p, body) => ipcRenderer.invoke('clash:api', method, p, body),
   clashOpen: () => ipcRenderer.invoke('clash:open'),
+  // Clash 管理面板(fork 内嵌端点 + profiles.yaml + 注册表)
+  clashSysproxy: on => ipcRenderer.invoke('clash:sysproxy', on),
+  clashSwitchProfile: uid => ipcRenderer.invoke('clash:profile', uid),
+  clashUpdateProfile: uid => ipcRenderer.invoke('clash:updateProfile', uid),
+  clashProfiles: () => ipcRenderer.invoke('clash:profiles'),
+  clashPanelState: () => ipcRenderer.invoke('clash:panelState'),
 });

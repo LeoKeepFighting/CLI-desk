@@ -182,17 +182,21 @@ function launchArgs(which) {
       },
     };
   }
-  return { file: CLASH_EXE, args: [], opts: undefined };
+  // --lightweight: fork 新增参数,冷启动直达轻量模式(不建主窗口)。
+  // 只有冷启动会走到这里(ensureUp 探测确定 down 才 spawn);
+  // verge 已在跑时副实例的 argv 会被转发给主实例并触发"显示窗口",绝不能带这个参数。
+  return { file: CLASH_EXE, args: ['--lightweight'], opts: undefined };
 }
 
 const WHICH = ['strata', 'hindsight', 'clash'];
 
-function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat, probePortImpl, onEvent } = {}) {
+function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat, probePortImpl, onEvent, log } = {}) {
   const doSpawn = spawn || defaultSpawn;
   const doKill = killTree || defaultKillTree;
   const doKillImages = killImages || defaultKillImages;
   const doNetstat = netstat || defaultNetstat;
   const doSleep = sleep || (ms => new Promise(r => setTimeout(r, ms)));
+  const doLog = log || (() => { });
   const state = {};
   for (const which of WHICH) state[which] = { state: 'unknown', pid: null, health: null, since: 0 };
 
@@ -251,26 +255,29 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
         if (onEvent) onEvent(snapshot());
         try {
           const { file, args, opts } = launchArgs(which);
+          doLog(`spawn ${which}: ${file} ${args.join(' ')}`);
           const p = doSpawn(file, args, opts);
           state[which].pid = (p && p.pid) || null;
           if (p && p.unref) p.unref();
-        } catch {
+        } catch (e) {
+          doLog(`spawn ${which} threw: ${(e && e.message) || e}`);
           state[which].state = 'error';
         }
       };
       let st = await probe(which);
-      if (st.state === 'up') return st;
+      if (st.state === 'up') { doLog(`${which}: already up (adopt)`); return st; }
       if (st.state === 'down') trySpawn();
       const deadline = Date.now() + START_TIMEOUT_MS;
       while (Date.now() < deadline) {
         if (state[which].state === 'error') return state[which];
         st = await probe(which);
-        if (st.state === 'up') return st;
+        if (st.state === 'up') { doLog(`${which}: up`); return st; }
         if (st.state === 'down') trySpawn();
         // 启动期间探针 down/unknown 不把状态打回 down,避免红点误判诱导重复点击
         if (spawned && state[which].state !== 'error') state[which].state = 'starting';
         await doSleep(POLL_INTERVAL_MS);
       }
+      doLog(`${which}: ensureUp timeout (5min) → error`);
       state[which].state = 'error';
       return state[which];
     })();
@@ -286,8 +293,12 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
   }
 
   async function sequence() {
-    await ensureUp('strata');      // Hindsight 拿 Strata 当提取模型,必须先起
-    await ensureUp('hindsight');
+    doLog('sequence: boot auto-start begin');
+    const s1 = await ensureUp('strata');   // Hindsight 拿 Strata 当提取模型,必须先起
+    doLog(`sequence: strata → ${s1.state}`);
+    const s2 = await ensureUp('hindsight');
+    doLog(`sequence: hindsight → ${s2.state}`);
+    doLog('sequence: boot auto-start done');
     return refresh();
   }
 
@@ -303,10 +314,12 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
       return true;
     }
     const pid = parsePidFromNetstat(await doNetstat(), SERVICES[which].port);
+    doLog(`stop ${which}${pid ? `: kill pid ${pid}` : ': no listening pid found'}`);
     if (pid) { await doKill(pid); state[which].pid = null; }
     state[which].state = 'down';
     if (which === 'strata') { // 级联停 Hindsight
       const pid2 = parsePidFromNetstat(await doNetstat(), SERVICES.hindsight.port);
+      doLog(`stop hindsight (cascade)${pid2 ? `: kill pid ${pid2}` : ': no listening pid found'}`);
       if (pid2) { await doKill(pid2); state.hindsight.pid = null; }
       state.hindsight.state = 'down';
     }
