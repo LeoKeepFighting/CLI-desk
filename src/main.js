@@ -204,7 +204,14 @@ function themeArgs(dir) {
   if (config.syncClaudeTheme !== false) settings.theme = isDark() ? 'dark' : 'light';
   const sl = sessionStatusLine(dir);
   if (sl) settings.statusLine = sl;
-  if (!Object.keys(settings).length) return [];
+  // SessionStart hook: cli-desk 重启后自动恢复的会话自行接上重启前的任务，
+  // 不用用户再问进度。脚本内部自己把关（仅 source=resume 且重启标记在 180s 内才输出）。
+  settings.hooks = {
+    SessionStart: [
+      // 路径用正斜杠+引号：钩子命令经 sh 系 shell 执行，裸反斜杠会被当转义吃掉（2026-12-22 实测）
+      { hooks: [{ type: 'command', command: 'node "E:/Project/02-scripts/cli-desk-resume-continue.mjs"', timeout: 10 }] },
+    ],
+  };
   try {
     const json = JSON.stringify(settings);
     const file = path.join(app.getPath('userData'), `claude-session-${sha1(json)}.json`);
@@ -231,7 +238,7 @@ function send(ch, ...args) {
   if (win && !win.isDestroyed()) win.webContents.send(ch, ...args);
 }
 
-function spawnClaude({ termId, cwd, args, cols, rows }) {
+function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
   let dir = cwd;
   let warn = null;
   if (!dir || !fs.existsSync(dir)) {
@@ -255,12 +262,22 @@ function spawnClaude({ termId, cwd, args, cols, rows }) {
     env: childEnv(),
     useConpty: true,
   });
-  const t = { proc, buf: '', timer: null, lastOut: 0 };
+  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '' };
   terms.set(termId, t);
   if (warn) send('pty:data', termId, warn);
+  // resume 首字节遥测（issue 02"手动 resume 空白"的二分位）：日志里缺 firstData 行
+  // = PTY 始终没吐数据（claude 侧）；有 firstData 仍空白 = 转发/渲染侧丢数据。
+  const t0Spawn = Date.now();
+  const isResume = args[0] === '--resume';
+  let firstData = false;
   proc.onData(data => {
+    if (isResume && !firstData) {
+      firstData = true;
+      acDbg('resume firstData pid=' + proc.pid + ' +' + (Date.now() - t0Spawn) + 'ms len=' + data.length);
+    }
     // 合并 16ms 内的输出再发给渲染进程，减少 IPC 次数
     t.lastOut = Date.now(); // 停止守卫用:最近是否有任务在活动
+    t.recent = (t.recent + data).slice(-2048); // 哨兵环形缓冲：arm() 时立查（见 scheduleAutoContinue）
     t.buf += data;
     if (!t.timer) {
       t.timer = setTimeout(() => {
@@ -271,15 +288,77 @@ function spawnClaude({ termId, cwd, args, cols, rows }) {
     }
   });
   proc.onExit(({ exitCode }) => {
+    if (isResume) acDbg('resume exit pid=' + proc.pid + ' code=' + exitCode + ' after=' + (Date.now() - t0Spawn) + 'ms firstData=' + firstData);
     if (t.timer) { clearTimeout(t.timer); t.timer = null; }
     if (t.buf) { send('pty:data', termId, t.buf); t.buf = ''; }
     terms.delete(termId);
     send('pty:exit', termId, exitCode);
   });
+  if (autoContinue) scheduleAutoContinue(t);
 }
 
-ipcMain.handle('pty:resume', (_e, { termId, sessionId, cwd, cols, rows }) => {
-  spawnClaude({ termId, cwd, args: ['--resume', sessionId], cols, rows });
+// 重启后自动接任务的下半段：SessionStart 钩子只注入上下文、不触发对话轮次，
+// 恢复出来的 TUI 会一直静等输入（2026-12-22 实测）。这里在确认 TUI 就绪（输入框
+// 页脚特征串出现）后从 PTY 注入一条自动续接消息，让恢复的会话真的跑一轮。
+// 范围控制：只有渲染进程开机自动恢复的"重启前活跃会话"才带 autoContinue 标志
+// （用户手动点开的会话不注入，2026-12-22 用户报过误注入其他会话）。
+// marker 用轮询等：渲染进程恢复可能比重启脚本写 marker 更早，一次性检查会漏。
+const RESTART_MARKER = 'E:\\Project\\02-scripts\\cli-desk-restart.marker';
+const AC_DBG = 'E:\\Project\\04-temp\\auto-continue.log';
+function acDbg(m) { try { fs.appendFileSync(AC_DBG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch { } }
+function scheduleAutoContinue(t) {
+  const MSG = '[cli-desk 自动续接] 系统重启完成，请继续重启前被中断的任务（见 SessionStart 钩子上下文与转录末尾）；完成后用中文简短汇报。';
+  // TUI 渲染页脚时词间插着光标移动转义符（"(shift+tab\x1b[1Cto\x1b[1Ccycle)"），
+  // 完整短语在字节流里永远不连续出现，原哨兵 'shift+tab to cycle' 实测永远匹配不上、
+  // 每次都靠 20s 兜底（2026-12-22 受控抓包证实）。改用连续子串 'shift+tab'：
+  // TUI 就绪后 ~0.3s 即出现，注入能快 20 秒。20s 兜底保留。
+  const SENTINEL = 'shift+tab';
+  let fired = false;
+  const fire = (how) => {
+    if (fired) return;
+    fired = true;
+    acDbg('fire(' + how + ') pid=' + t.proc.pid);
+    // 两段式写入：MSG+'\r' 同一 chunk 发出会被 TUI 当"粘贴"处理，尾部 \r 被粘贴
+    // 逻辑吞掉，消息停在输入框不提交（2026-12-22 CDP 抓包证实：fire 后输入框有
+    // 文本但轮次始终不跑；事后单独补发一个 \r 立即提交）。先发消息，400ms 后单独发 \r。
+    try {
+      t.proc.write(MSG);
+      setTimeout(() => { try { t.proc.write('\r'); } catch (e) { acDbg('write CR err: ' + e.message); } }, 400);
+    } catch (e) { acDbg('write err: ' + e.message); }
+  };
+  let armed = false;
+  const arm = () => {
+    if (armed || fired) return;
+    armed = true;
+    acDbg('armed pid=' + t.proc.pid);
+    // TUI 可能在 arm 之前就绑好了（轮询粒度 2s，TUI 就绪约 1-2s）：页脚哨兵可能
+    // 已经流过去，watcher 挂上时永远等不到，只能干等 20s 兜底。先查环形缓冲，
+    // 命中立即发（sentinel-early），否则再挂 watcher + 兜底。
+    if ((t.recent || '').includes(SENTINEL)) { fire('sentinel-early'); return; }
+    let tail = '';
+    t.proc.onData(data => {
+      if (fired) return;
+      tail = (tail + data).slice(-400); // 哨兵串可能跨 chunk，攒尾部再匹配
+      if (tail.includes(SENTINEL)) fire('sentinel');
+    });
+    setTimeout(() => fire('fallback'), 20000); // 兜底：哨兵始终没出现时 20s 强注（丢了也比静默强）
+  };
+  acDbg('spawn autoContinue pid=' + t.proc.pid);
+  const t0 = Date.now();
+  const poll = setInterval(() => {
+    let fresh = false;
+    try {
+      const age = Date.now() - fs.statSync(RESTART_MARKER).mtimeMs;
+      fresh = age >= 0 && age <= 180000;
+    } catch { }
+    if (fresh) { clearInterval(poll); acDbg('poll: marker fresh, arming'); arm(); }
+    else if (Date.now() - t0 > 45000) { clearInterval(poll); acDbg('poll: 45s, no fresh marker, giving up'); }
+  }, 2000);
+}
+
+ipcMain.handle('pty:resume', (_e, { termId, sessionId, cwd, cols, rows, autoContinue }) => {
+  acDbg('pty:resume sid=' + sessionId + ' autoContinue=' + !!autoContinue + ' cols=' + cols + ' rows=' + rows + ' cwd=' + cwd);
+  spawnClaude({ termId, cwd, args: ['--resume', sessionId], cols, rows, autoContinue: !!autoContinue });
 });
 ipcMain.handle('pty:new', (_e, { termId, cwd, cols, rows }) => {
   // 预先指定会话 ID，这样新会话写入磁盘后能和这个标签页对上
@@ -999,6 +1078,13 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:\/\//i.test(url)) openUrl(url); } });
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
+  });
+  // 渲染进程 boot 链路诊断（[ac-boot] 前缀，见 app.js acBootLog）转发进 acDbg：
+  // 不开 DevTools 也能从 auto-continue.log 追溯"重启自动恢复"每一步。
+  // console-message 的参数形态随 Electron 版本不同（旧: level,message,…；新: 详情对象），两种都接。
+  win.webContents.on('console-message', (ev, level, message) => {
+    const m = (ev && typeof ev === 'object' && typeof ev.message === 'string') ? ev.message : message;
+    if (typeof m === 'string' && m.includes('[ac-boot]')) acDbg('[R] ' + m);
   });
   // 关闭流程:点关闭 = 收进托盘,应用/引擎/会话全部留后台继续跑;
   // 真实退出只从托盘菜单"退出 CLI-desk"(quitApp 置 appQuitting 后 close 才放行)。

@@ -630,17 +630,20 @@ function setupImeAnchor(tab) {
   tab.placeIme = place;
 }
 
-async function launch(tab) {
+async function launch(tab, autoContinue) {
   const { cols, rows } = tab.term;
   tab.ptySize = { cols, rows }; // pty 以这个尺寸启动
   tab.alive = true;
   tab.busy = false;
   tab.done = false;
+  if (autoContinue) tab.autoContinue = true;
   if (tab.isNew) {
     tab.sessionId = await api.newSession({ termId: tab.termId, cwd: tab.cwd, cols, rows });
     tab.isNew = false;
+    // 新会话的 id 现在才定下来，补写活跃会话记忆（createTab 阶段的 activate 写不了，见其注释）
+    if (tab.sessionId) { try { localStorage.setItem('clid:activeSession', tab.sessionId); } catch { } }
   } else {
-    await api.resume({ termId: tab.termId, sessionId: tab.sessionId, cwd: tab.cwd, cols, rows });
+    await api.resume({ termId: tab.termId, sessionId: tab.sessionId, cwd: tab.cwd, cols, rows, autoContinue: !!tab.autoContinue });
   }
   renderTabs(); renderTree();
 }
@@ -650,7 +653,7 @@ function relaunch(tab) {
   // 新会话如果一句话都没说就退出了，磁盘上没有记录，只能重新开一个
   const exists = state.sessions.some(s => s.id === tab.sessionId);
   if (!exists) tab.isNew = true;
-  launch(tab);
+  launch(tab, tab.autoContinue);
 }
 
 function handleKey(tab, e) {
@@ -715,6 +718,11 @@ function dropFilesInto(tab, files) {
 
 function activate(termId) {
   activeId = termId;
+  // 记住活跃会话：重启后开机自动恢复它并注入续接消息（见文件尾的 boot 逻辑）。
+  // 只在已有 sessionId 时写：新会话标签页在 createTab 阶段 sessionId 还是 null（launch
+  // 之后才赋上），此时写 '' 会把"重启前活跃会话"的记忆抹掉（2026-12-22 排查发现）。
+  const cur = tabs.get(termId);
+  if (cur && cur.sessionId) { try { localStorage.setItem('clid:activeSession', cur.sessionId); } catch { } }
   for (const t of tabs.values()) t.wrap.classList.toggle('hidden-term', t.termId !== termId);
   const t = tabs.get(termId);
   $('#terms').classList.toggle('hidden', !t);
@@ -731,6 +739,7 @@ function activate(termId) {
 
 function goHome() {
   activeId = null;
+  try { localStorage.setItem('clid:activeSession', ''); } catch { }
   for (const t of tabs.values()) t.wrap.classList.add('hidden-term');
   $('#terms').classList.add('hidden');
   renderAll();
@@ -761,13 +770,14 @@ async function closeTab(termId, { force = false } = {}) {
   } else renderAll();
 }
 
-function openSession(sid, key) {
+function openSession(sid, key, autoContinue) {
   const existing = tabForSession(sid);
   if (existing) { activate(existing.termId); return; }
   const s = state.sessions.find(x => x.id === sid);
   if (!s) return;
   const tab = createTab({ sessionId: sid, cwd: s.cwd, key: s.key || key, title: sessionTitle(s), isNew: false });
-  requestAnimationFrame(() => { try { fitTab(tab); } catch { } launch(tab); });
+  if (autoContinue) tab.autoContinue = true;
+  requestAnimationFrame(() => { try { fitTab(tab); } catch { } launch(tab, autoContinue); });
 }
 
 function newSessionIn(cwd, key) {
@@ -1246,15 +1256,46 @@ function applyState(s) {
 async function refresh() { applyState(await api.getSessions()); }
 api.onSessionsUpdate(applyState);
 
+// boot 链路诊断：写 localStorage 环形缓冲 + console。main 侧可经 console-message 转发进 acDbg，
+// 渲染进程单独也能事后取回（DevTools/CDP 读 __acBoot）。排查"重启自动恢复没触发"用。
+function acBootLog(m) {
+  try {
+    const arr = JSON.parse(localStorage.getItem('__acBoot') || '[]');
+    arr.push(new Date().toISOString().slice(11, 23) + ' ' + m);
+    localStorage.setItem('__acBoot', JSON.stringify(arr.slice(-40)));
+  } catch { }
+  console.log('[ac-boot] ' + m);
+}
+
 (async () => {
+  acBootLog('boot start');
   hydrateIcons();
   const s = await api.getSessions();
+  acBootLog('sessions=' + (s.sessions || []).length);
   if (s.config.sidebarWidth) $('#sidebar').style.width = s.config.sidebarWidth + 'px';
   if (s.config.sidebarCollapsed) { $('#app').classList.add('side-collapsed'); $('#btn-expand').classList.remove('hidden'); }
   state = s;
   if (s.platform === 'win32') $('#btn-ego').classList.remove('hidden');
   applyTheme();
   renderAll();
+  // 重启自动接任务：恢复关机前活跃的那个会话并注入续接消息（main.js scheduleAutoContinue）。
+  // 只恢复这一个；其他会话等用户自己点，不注入。
+  // 恢复必须推迟到 DOMContentLoaded：createTab 里调用的 setupFileLinks 定义在 files.js，
+  // 而 files.js 在本文件之后才加载。boot IIFE 在 await getSessions 处让出后，IPC 回包
+  // 可能赶在 files.js 执行之前恢复执行 → createTab 抛 ReferenceError → 被 catch 吞掉，
+  // 自动恢复无声无息地死掉（2026-12-22 用 CDP+reload 在实例里实测抓到的根因）。
+  // DOMContentLoaded 时所有同步 <script> 保证已执行完毕。
+  const restore = () => {
+    try {
+      const last = localStorage.getItem('clid:activeSession');
+      acBootLog('last=' + last);
+      const hit = !!(last && s.sessions.some(x => x.id === last));
+      acBootLog('match=' + hit);
+      if (hit) openSession(last, undefined, true);
+    } catch (e) { acBootLog('RESTORE-ERR ' + ((e && e.stack) || e)); }
+  };
+  if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', restore, { once: true });
+  else restore();
   // 引擎状态每 3 秒刷新一次
   refreshStrataMini();
   setInterval(refreshStrataMini, 3000);
