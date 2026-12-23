@@ -234,6 +234,7 @@ public static class EgoHost {
   // ---- 跟随：每 8ms 看一次父窗口状态，覆盖窗按锚点贴过去；主窗口不可见/最小化/不在前台时自动藏起 ----
   static void Follow() {
     int tick = 0;
+    IntPtr lastFg = new IntPtr(-1);
     while (true) {
       Thread.Sleep(8);
       tick++;
@@ -241,6 +242,8 @@ public static class EgoHost {
       var titles = new List<Managed>();
       lock (gate) {
         IntPtr fg = GetForegroundWindow();
+        bool fgChanged = fg != lastFg;
+        lastFg = fg;
         foreach (var kv in managed) {
           var m = kv.Value;
           if (!IsWindow(m.hwnd)) { gone.Add(kv.Key); continue; }
@@ -251,6 +254,9 @@ public static class EgoHost {
             if (up && !IsWindowVisible(m.hwnd)) { ShowWindow(m.hwnd, 8); Place(m, true); } // SW_SHOWNA
             else if (!up && IsWindowVisible(m.hwnd)) ShowWindow(m.hwnd, 0);
             if (up && IsWindowVisible(m.hwnd)) {
+              // 主窗口刚被点击/激活会把自己插到 z 序最前、盖住覆盖窗（覆盖窗就"visible 但看不见"了）：
+              // 检测到前台刚切到主窗口时，把覆盖窗重新插回主窗口之上（只动 z 序，不动位置、不抢激活）
+              if (fgChanged && fg == m.parent) SetWindowPos(m.hwnd, m.parent, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
               if (m.crop < 0 && m.anchored && m.haveLast && Environment.TickCount - m.placedAt > 250) {
                 m.crop = MeasureCaption(m.hwnd);
                 Place(m, true);

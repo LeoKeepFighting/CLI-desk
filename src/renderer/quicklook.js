@@ -9,6 +9,7 @@
 // ==========================================================================
 
 const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false };
+let qlOpening = 0; // 正在等待 ego 开窗的标签数：认领自动激活要避开这段时间，否则会把刚开的标签顶掉藏起来
 const QL_MAX_WEB = 8;
 const QL_RECENT_FILES = 5;
 const QL_HOME = 'https://www.bing.com/';
@@ -158,7 +159,9 @@ async function qlOpenWeb(url) {
   if (webs.length > QL_MAX_WEB) qlCloseItem(webs.find(i => !i.agent) || webs[0]);
   qlRememberUrl(url);
   qlActivate(it);
+  qlOpening++;
   const r = await api.qlOpenWeb(url);
+  qlOpening--;
   if (!ql.items.includes(it)) { if (r.ok) api.qlClose(r.hwnd); return; } // 等待期间标签被关了
   it.loading = false;
   if (r.ok) { it.hwnd = r.hwnd; if (r.title) it.title = r.title; }
@@ -322,7 +325,9 @@ api.onQlEvent(ev => {
     ql.bg = ql.bg.filter(b => String(b.hwnd) !== String(ev.hwnd));
     const it = { id: 'q' + (++ql.seq), kind: 'web', url: '', title: ev.title || 'agent 任务', hwnd: String(ev.hwnd), agent: !!ev.agent, loading: false };
     ql.items.push(it);
-    if (panel.open) qlActivate(it);
+    // 面板开着就直接激活显示（围观/接管）；但有网页正在打开时别抢 activeId——
+    // 抢了会让刚开的标签发现自己不是 active 而把自己藏起来（竞态）
+    if (panel.open && !qlOpening) qlActivate(it);
     else api.qlShow(ev.hwnd, false);
     qlRenderTabs();
   } else if (ev.type === 'gone') {
