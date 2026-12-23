@@ -1051,8 +1051,11 @@ setInterval(async () => {
       if (names === undefined) names = await agentSpaceNames();
       const a = await egoHelper.call('attach', [w.hwnd, hostHwnd()]);
       if (!a.ok) { qlDiag('[watch] attach-failed ' + w.hwnd + ' ' + (a.error || '')); continue; }
-      let agent = !w.visible; // 隐藏=agent（任务空间创建时隐藏）、可见=用户（弹窗/自开窗口）
-      if (names && names.includes(title)) agent = true; // 快照命中任务空间名 → 一律 agent
+      // 唯一可靠的 agent 信号 = 任务空间快照命中（ego 只给这一种标记）。可见性不再做主判：
+      // 重启后重新认领时窗口常常是隐藏的（新实例还没到前台、覆盖窗还没被显示），
+      // "隐藏=agent" 会把用户的网页窗误判成 agent（2026-12-23 用户报）。
+      // 快照降级（null）时退回旧可见性启发式兜底。
+      let agent = names ? names.includes(title) : !w.visible;
       qlDiag('[watch] adopted ' + w.hwnd + ' [' + title + '] agent=' + agent);
       send('ql:event', { type: 'adopted', hwnd: w.hwnd, title, agent, visible: !!w.visible });
     }
