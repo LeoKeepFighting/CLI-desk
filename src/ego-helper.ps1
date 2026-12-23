@@ -68,7 +68,8 @@ public static class EgoHost {
   const long WS_EX_APPWINDOW = 0x00040000L, WS_EX_WINDOWEDGE = 0x100L, WS_EX_DLGMODALFRAME = 0x1L, WS_EX_CLIENTEDGE = 0x200L, WS_EX_STATICEDGE = 0x20000L, WS_EX_TOOLWINDOW = 0x80L;
   const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20,
              SWP_SHOWWINDOW = 0x40, SWP_NOCOPYBITS = 0x100, SWP_NOOWNERZORDER = 0x200, SWP_ASYNCWINDOWPOS = 0x4000;
-  const uint WM_CLOSE = 0x10, GW_OWNER = 4;
+  const uint WM_CLOSE = 0x10, GW_OWNER = 4, GW_HWNDPREV = 3;
+  static readonly IntPtr HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
 
   // 前台窗口是不是 ego 自己这边的（覆盖窗本身、或它拥有的右键菜单/弹窗等）：
   // 是的话不能把覆盖窗藏掉，否则菜单跟着消失
@@ -216,6 +217,15 @@ public static class EgoHost {
     return 0;
   }
 
+  // ---- z 序：把覆盖窗摆到"主窗口之上"。注意 SetWindowPos 的 hwndInsertAfter 语义是
+  // "插到指定窗口之后"（枚举序自上而下 = 压在该窗口下面），实测传父窗口会把覆盖窗盖在下面。
+  // 正确做法：插到"主窗口上面那个窗口"之后；主窗口已在 z 序最顶时 TOPMOST→NOTOPMOST 两步 ----
+  static void PlaceZ(Managed m, int x, int y, int w, int hh, uint extra) {
+    IntPtr after = GetWindow(m.parent, GW_HWNDPREV);
+    if (after != IntPtr.Zero) { SetWindowPos(m.hwnd, after, x, y, w, hh, extra); return; }
+    SetWindowPos(m.hwnd, HWND_TOPMOST, x, y, w, hh, extra);
+    SetWindowPos(m.hwnd, HWND_NOTOPMOST, x, y, w, hh, extra | SWP_NOMOVE | SWP_NOSIZE);
+  }
   static void Place(Managed m, bool force) {
     if (!m.anchored || !m.visible) return;
     RECT cr; GetClientRect(m.parent, out cr);
@@ -225,8 +235,8 @@ public static class EgoHost {
     if (!force && m.haveLast && want.L == m.last.L && want.T == m.last.T && want.R == m.last.R && want.B == m.last.B) return;
     int crop = Math.Max(0, m.crop);
     int w = want.R - want.L, hh = want.B - want.T + crop;
-    // 同步移动（去掉 ASYNCWINDOWPOS，避免异步摆位和点击命中测试打架）；z 序插在父窗口之上、不抢激活
-    SetWindowPos(m.hwnd, m.parent, want.L, want.T - crop, w, hh, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+    // 同步移动（去掉 ASYNCWINDOWPOS，避免异步摆位和点击命中测试打架）；z 序放到主窗口之上、不抢激活
+    PlaceZ(m, want.L, want.T - crop, w, hh, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
     if (crop > 0 && (w != m.rgnW || hh != m.rgnH)) { SetWindowRgn(m.hwnd, CreateRectRgn(0, crop, w, hh), true); m.rgnW = w; m.rgnH = hh; }
     if (!m.haveLast) m.placedAt = Environment.TickCount;
     m.last = want; m.haveLast = true;
@@ -255,8 +265,8 @@ public static class EgoHost {
             else if (!up && IsWindowVisible(m.hwnd)) ShowWindow(m.hwnd, 0);
             if (up && IsWindowVisible(m.hwnd)) {
               // 主窗口刚被点击/激活会把自己插到 z 序最前、盖住覆盖窗（覆盖窗就"visible 但看不见"了）：
-              // 检测到前台刚切到主窗口时，把覆盖窗重新插回主窗口之上（只动 z 序，不动位置、不抢激活）
-              if (fgChanged && fg == m.parent) SetWindowPos(m.hwnd, m.parent, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+              // 检测到前台刚切到主窗口时，把覆盖窗重新放回主窗口之上（只动 z 序，不动位置、不抢激活）
+              if (fgChanged && fg == m.parent) PlaceZ(m, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
               if (m.crop < 0 && m.anchored && m.haveLast && Environment.TickCount - m.placedAt > 250) {
                 m.crop = MeasureCaption(m.hwnd);
                 Place(m, true);
