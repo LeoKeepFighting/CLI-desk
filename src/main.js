@@ -977,9 +977,41 @@ app.on('will-quit', () => { if (egoHelper.proc) try { egoHelper.proc.kill(); } c
 // ---------- agent 窗口自动认领 ----------
 // agent 用 ego-browser CLI 在同一个 ego 实例里开页面：每个任务空间对应一个（初始隐藏的）顶层窗口，
 // 页面上桌面不出现独立窗口。这里定期找"没被速览窗认领的 ego 顶层窗口"（findfree 含隐藏窗口），
-// 嵌成本窗口的子窗口，并通知渲染进程加一个速览标签（不抢焦点、不弹面板）。
+// 摆成覆盖窗并通知渲染进程加一个速览标签（不抢焦点、不弹面板）。
 // 速览窗自己开的窗口记在助手的 pending/managed 里，不会被误收；
 // agent 完成任务后 ego 自己销毁窗口，助手报 gone，渲染进程随之关掉标签。
+//
+// 判级（agent / 用户标签）：任务空间窗口被 ego 创建时是隐藏的，链接弹窗/自开窗口创建时是可见的——
+// 认领瞬间按可见性判（隐藏=agent，可见=用户）；再用 ego-browser 的 listTaskSpaces() 快照校正：
+// 标题命中任务空间名一律算 agent。快照拿不到（CLI 失败 / ego 没跑）就只用可见性判。
+// 用户标签 × 是真关闭；agent 标签 × 只收起进后台列表（后台列表里有"彻底关闭"）。
+const egoBrowserExe = () => {
+  for (const d of EGO_DIRS) {
+    if (!d) continue;
+    const p = path.join(d, 'Application', 'Current', 'ego-browser.exe');
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+};
+let spaceSnap = { at: 0, names: null };
+const agentSpaceNames = () => new Promise(resolve => {
+  if (spaceSnap.names && Date.now() - spaceSnap.at < 3000) return resolve(spaceSnap.names);
+  const exe = egoBrowserExe();
+  if (!exe) return resolve(null);
+  const script = 'listTaskSpaces().then(s=>process.stdout.write(JSON.stringify((s||[]).map(x=>String(x.name||""))))).catch(()=>process.stdout.write("[]"))';
+  let buf = '', done = false, p;
+  try { p = spawn(exe, ['nodejs', '-e', script], { windowsHide: true }); } catch { return resolve(null); }
+  const finish = names => { if (done) return; done = true; clearTimeout(timer); spaceSnap = { at: Date.now(), names }; resolve(names); };
+  const timer = setTimeout(() => { try { p.kill(); } catch { } finish(null); }, 4000);
+  p.stdout.on('data', d => { buf += d; });
+  p.stdout.on('error', () => { });
+  p.on('error', () => finish(null));
+  p.on('close', () => {
+    let names = null;
+    try { const a = JSON.parse(buf.trim() || '[]'); if (Array.isArray(a)) names = a; } catch { }
+    finish(names);
+  });
+});
 let qlAdopting = false;
 setInterval(async () => {
   if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
@@ -988,13 +1020,18 @@ setInterval(async () => {
   try {
     const r = await egoHelper.call('findfree', [], 8000);
     if (!r.ok || !Array.isArray(r.data) || !r.data.length) return;
-    // ego 异常重启时的默认窗口（新标签页 / 恢复页面询问）不是 agent 任务空间，不收
+    // ego 异常重启时的默认窗口（新标签页 / 恢复页面询问）不是任务空间，不收
     const SKIP = new Set(['新标签页', '要恢复页面吗']);
+    let names; // undefined = 还没查；null = 查了但不可用
     for (const w of r.data) {
-      if (SKIP.has(cleanTitle(w.title))) continue;
+      const title = cleanTitle(w.title);
+      if (SKIP.has(title)) continue;
+      if (names === undefined) names = await agentSpaceNames();
       const a = await egoHelper.call('attach', [w.hwnd, hostHwnd()]);
       if (!a.ok) continue;
-      send('ql:event', { type: 'adopted', hwnd: w.hwnd, title: cleanTitle(w.title), visible: !!w.visible });
+      let agent = !w.visible; // 隐藏=agent（任务空间创建时隐藏）、可见=用户（弹窗/自开窗口）
+      if (names && names.includes(title)) agent = true; // 快照命中任务空间名 → 一律 agent
+      send('ql:event', { type: 'adopted', hwnd: w.hwnd, title, agent, visible: !!w.visible });
     }
   } catch { } finally { qlAdopting = false; }
 }, 1500);

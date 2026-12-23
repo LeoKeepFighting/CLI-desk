@@ -1,6 +1,10 @@
 ﻿# ego lite quick-look helper (Windows only).
-# Opens dedicated ego windows, embeds them as child windows of the host, and keeps them glued to an
-# anchored area of the host's client rect. All work happens in C#: PowerShell only loads the code.
+# Opens dedicated ego windows and glues them to an anchored area of the host's client rect as
+# borderless top-level overlay windows (WS_EX_TOOLWINDOW). They are NOT SetParent'd child windows:
+# a cross-process WS_CHILD can never receive keyboard focus (SetFocus only works within one thread,
+# and click-activation gives focus to the parent's content), so web pages inside it cannot be typed
+# into. Top-level overlays keep Chromium's normal activation/focus machinery. All work happens in
+# C#: PowerShell only loads the code.
 #
 # Protocol (one line per message, fields separated by TAB):
 #   stdin : <id> <cmd> <args...>
@@ -9,7 +13,7 @@
 #   find                                   list ego top-level windows (visible only)
 #   findfree                               list top-level ego windows NOT claimed by quick-look, hidden included
 #   open   <exe> <args>                     start ego with args, return the hwnd of the new window
-#   attach <child> <parent>                 make <child> a borderless child of <parent>
+#   attach <child> <parent>                 make <child> a borderless top-level overlay glued to <parent>
 #   anchor <child> <right> <top> <bottom> <width>   physical px from the parent's client edges
 #   show   <child> <0|1>
 #   close  <child>                          WM_CLOSE (only our own dedicated windows)
@@ -37,6 +41,8 @@ public static class EgoHost {
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -59,15 +65,26 @@ public static class EgoHost {
   const long WS_CHILD = 0x40000000L, WS_POPUP = 0x80000000L, WS_CAPTION = 0x00C00000L, WS_THICKFRAME = 0x00040000L,
              WS_SYSMENU = 0x00080000L, WS_MINIMIZEBOX = 0x00020000L, WS_MAXIMIZEBOX = 0x00010000L, WS_VISIBLE = 0x10000000L,
              WS_CLIPSIBLINGS = 0x04000000L;
-  const long WS_EX_APPWINDOW = 0x00040000L, WS_EX_WINDOWEDGE = 0x100L, WS_EX_DLGMODALFRAME = 0x1L, WS_EX_CLIENTEDGE = 0x200L, WS_EX_STATICEDGE = 0x20000L;
+  const long WS_EX_APPWINDOW = 0x00040000L, WS_EX_WINDOWEDGE = 0x100L, WS_EX_DLGMODALFRAME = 0x1L, WS_EX_CLIENTEDGE = 0x200L, WS_EX_STATICEDGE = 0x20000L, WS_EX_TOOLWINDOW = 0x80L;
   const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20,
              SWP_SHOWWINDOW = 0x40, SWP_NOCOPYBITS = 0x100, SWP_NOOWNERZORDER = 0x200, SWP_ASYNCWINDOWPOS = 0x4000;
-  const uint WM_CLOSE = 0x10;
+  const uint WM_CLOSE = 0x10, GW_OWNER = 4;
+
+  // 前台窗口是不是 ego 自己这边的（覆盖窗本身、或它拥有的右键菜单/弹窗等）：
+  // 是的话不能把覆盖窗藏掉，否则菜单跟着消失
+  static bool OwnedBy(IntPtr w, IntPtr top) {
+    for (int i = 0; i < 8 && w != IntPtr.Zero; i++) {
+      if (w == top) return true;
+      w = GetWindow(w, GW_OWNER);
+    }
+    return false;
+  }
 
   class Managed {
     public IntPtr hwnd, parent;
     public long style, ex;
-    public bool anchored, visible = true;
+    public bool anchored;
+    public bool visible = false;       // 显示权在渲染进程（show 命令）；Follow 只在 visible 且主窗口在前台时显示
     public int right, top, bottom, width;
     public RECT last; public bool haveLast;
     public int crop = -1;            // ego 自己画在网页区域顶部的标题栏高度（-1 = 还没测）
@@ -159,11 +176,12 @@ public static class EgoHost {
         pending.Remove(c.ToInt64());
       }
       m.parent = parent;
-      long style = (m.style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | WS_CHILD | WS_CLIPSIBLINGS;
-      long ex = m.ex & ~(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
+      // 覆盖式顶层窗口：去掉边框样式、加 WS_EX_TOOLWINDOW（不上任务栏、不进 Alt-Tab），
+      // 但不 SetParent——跨进程 WS_CHILD 拿不到键盘焦点，网页里没法打字（见文件头注释）
+      long style = (m.style & ~(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CHILD)) | WS_POPUP;
+      long ex = (m.ex & ~(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE)) | WS_EX_TOOLWINDOW;
       SetLong(c, GWL_STYLE, new IntPtr(style));
       SetLong(c, GWL_EXSTYLE, new IntPtr(ex));
-      SetParent(c, parent);
       SetWindowPos(c, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
       m.haveLast = false;
     }
@@ -183,7 +201,7 @@ public static class EgoHost {
     }
   }
 
-  // ---- 跟随：每 4ms 看一次父窗口客户区，子窗口按锚点贴过去（异步移动，不等 ego） ----
+  // ---- 测 ego 自己画在网页区域顶部的标题栏高度（WM_NCHITTEST 逐行探测），摆位时用裁剪区域裁掉 ----
   static int MeasureCaption(IntPtr h) {
     RECT r; GetWindowRect(h, out r);
     int x = r.L + (r.R - r.L) * 2 / 5;
@@ -203,31 +221,41 @@ public static class EgoHost {
     RECT cr; GetClientRect(m.parent, out cr);
     RECT want; want.L = cr.R - m.right - m.width; want.T = m.top; want.R = cr.R - m.right; want.B = cr.B - m.bottom;
     if (want.R - want.L < 50 || want.B - want.T < 50) return;
+    MapWindowPoints(m.parent, IntPtr.Zero, ref want, 2); // 父窗口客户区坐标 → 屏幕坐标（顶层覆盖窗）
     if (!force && m.haveLast && want.L == m.last.L && want.T == m.last.T && want.R == m.last.R && want.B == m.last.B) return;
     int crop = Math.Max(0, m.crop);
     int w = want.R - want.L, hh = want.B - want.T + crop;
-    SetWindowPos(m.hwnd, IntPtr.Zero, want.L, want.T - crop, w, hh,
-      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS | SWP_SHOWWINDOW);
+    // 同步移动（去掉 ASYNCWINDOWPOS，避免异步摆位和点击命中测试打架）；z 序插在父窗口之上、不抢激活
+    SetWindowPos(m.hwnd, m.parent, want.L, want.T - crop, w, hh, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
     if (crop > 0 && (w != m.rgnW || hh != m.rgnH)) { SetWindowRgn(m.hwnd, CreateRectRgn(0, crop, w, hh), true); m.rgnW = w; m.rgnH = hh; }
     if (!m.haveLast) m.placedAt = Environment.TickCount;
     m.last = want; m.haveLast = true;
   }
+  // ---- 跟随：每 8ms 看一次父窗口状态，覆盖窗按锚点贴过去；主窗口不可见/最小化/不在前台时自动藏起 ----
   static void Follow() {
     int tick = 0;
     while (true) {
-      Thread.Sleep(4);
+      Thread.Sleep(8);
       tick++;
       var gone = new List<long>();
       var titles = new List<Managed>();
       lock (gate) {
+        IntPtr fg = GetForegroundWindow();
         foreach (var kv in managed) {
           var m = kv.Value;
           if (!IsWindow(m.hwnd)) { gone.Add(kv.Key); continue; }
           try {
-            if (m.crop < 0 && m.anchored && m.visible && m.haveLast && Environment.TickCount - m.placedAt > 250) {
-              m.crop = MeasureCaption(m.hwnd);
-              Place(m, true);
-            } else Place(m, false);
+            // 该显示的条件：渲染进程要它显示（show 命令）且主窗口可见、没最小化、在前台
+            // （前台是覆盖窗自己或它弹出的菜单/对话框也算——用户正在里面操作时不能被藏掉）
+            bool up = m.visible && IsWindowVisible(m.parent) && !IsIconic(m.parent) && (fg == m.parent || OwnedBy(fg, m.hwnd));
+            if (up && !IsWindowVisible(m.hwnd)) { ShowWindow(m.hwnd, 8); Place(m, true); } // SW_SHOWNA
+            else if (!up && IsWindowVisible(m.hwnd)) ShowWindow(m.hwnd, 0);
+            if (up && IsWindowVisible(m.hwnd)) {
+              if (m.crop < 0 && m.anchored && m.haveLast && Environment.TickCount - m.placedAt > 250) {
+                m.crop = MeasureCaption(m.hwnd);
+                Place(m, true);
+              } else Place(m, false);
+            }
           } catch { }
           if (tick % 100 == 0) { var t = Title(m.hwnd); if (t != m.title) { m.title = t; titles.Add(m); } }
         }

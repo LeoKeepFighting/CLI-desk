@@ -29,7 +29,7 @@ function qlRenderTabs() {
     const tip = it.kind === 'web' ? `${qlTitle(it)}\n${it.url}` : it.kind === 'file' ? it.r.path : '';
     return `<div class="pv-tab${it.id === ql.activeId ? ' active' : ''}${it.agent ? ' agent' : ''}" data-ql="${it.id}" title="${esc(tip)}">
       ${icon(qlIcon(it), 14)}<span class="pv-tab-text">${esc(qlTitle(it))}</span>${it.loading ? '<span class="spin sm"></span>' : ''}
-      <button class="pv-tab-x" data-qlx="${it.id}" title="${it.agent ? '隐藏这个 agent 窗口（任务不会被关闭，可从最前面的后台角标找回）' : '关闭这个标签'}">${icon('x', 12, 2)}</button>
+      <button class="pv-tab-x" data-qlx="${it.id}" title="${it.agent ? '收起这个 agent 窗口（任务不会被关闭，可从最前面的后台角标找回并彻底关闭）' : '关闭这个标签'}">${icon('x', 12, 2)}</button>
     </div>`;
   }).join('');
   box.querySelector('.pv-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -83,10 +83,20 @@ function qlRenderBgPop() {
   const pop = qlBgPop();
   if (!pop) return;
   if (!ql.bgOpen || !ql.bg.length) { pop.classList.remove('open'); pop.innerHTML = ''; return; }
-  pop.innerHTML = `<div class="ql-bg-head">后台窗口<span>agent 开着，只是隐藏了标签；任务不会被关闭</span></div>` +
-    ql.bg.map(b => `<button class="ql-bg-item" data-qbr="${esc(b.hwnd)}">${icon('bot', 14)}<span class="pv-tab-text">${esc(b.title)}</span><span class="ql-bg-restore">恢复</span></button>`).join('');
+  pop.innerHTML = `<div class="ql-bg-head">后台窗口<span>agent 开着，只是收起了标签；任务不会被关闭</span></div>` +
+    ql.bg.map(b => `<div class="ql-bg-item" data-qbr="${esc(b.hwnd)}">${icon('bot', 14)}<span class="pv-tab-text">${esc(b.title)}</span><span class="ql-bg-restore">恢复</span><span class="ql-bg-kill" data-qbkill="${esc(b.hwnd)}" title="彻底关闭这个窗口（agent 任务会结束）">关闭</span></div>`).join('');
   pop.classList.add('open');
   pop.querySelectorAll('[data-qbr]').forEach(el => { el.onclick = () => qlRestoreBg(el.dataset.qbr); });
+  pop.querySelectorAll('[data-qbkill]').forEach(el => { el.onclick = e => { e.stopPropagation(); qlKillBg(el.dataset.qbkill); }; });
+}
+// 后台列表里的"彻底关闭"：WM_CLOSE 真关掉窗口（agent 任务会结束），和 × 的"只收起"语义分开
+function qlKillBg(hwnd) {
+  const i = ql.bg.findIndex(b => String(b.hwnd) === String(hwnd));
+  if (i < 0) return;
+  ql.bg.splice(i, 1);
+  api.qlClose(hwnd);
+  if (!ql.bg.length) ql.bgOpen = false;
+  qlRenderTabs(); qlRenderBgPop();
 }
 function qlRestoreBg(hwnd) {
   const i = ql.bg.findIndex(b => String(b.hwnd) === String(hwnd));
@@ -295,10 +305,10 @@ api.onQlEvent(ev => {
       if (it.id === ql.activeId && isNative(it)) { const n = document.querySelector('#side-panel .pv-name'); if (n) n.textContent = qlTitle(it); }
     }
   } else if (ev.type === 'adopted') {
-    // watcher 认领回来的 agent 窗口：认领即隐藏（不让它浮在应用上），点标签才显示+贴面板
-    api.qlShow(ev.hwnd, false);
+    // watcher 认领回来的窗口：按主进程的判级结果打 agent 标记（弹窗/自开窗口=用户标签，任务空间=agent 标签）。
+    // 面板开着就直接激活显示（围观/接管都方便），面板收起时先藏起来，开面板时再显示
     if (ql.items.some(i => String(i.hwnd) === String(ev.hwnd))) return;
-    // 同一个空间 ego 有时会开两个窗口（导航时机不同）：标题相同的只留一个标签
+    // 同一个空间 ego 有时会开两个窗口（导航时机不同）：标题相同的 agent 窗口只留一个标签
     const dup = ql.items.find(i => i.agent && i.title === ev.title) || ql.bg.find(b => b.title === ev.title);
     if (dup) {
       // 新来的窗口是可见的（在渲染页面）而标签指着藏着的窗口：把标签迁到活窗口上
@@ -310,7 +320,10 @@ api.onQlEvent(ev => {
       return;
     }
     ql.bg = ql.bg.filter(b => String(b.hwnd) !== String(ev.hwnd));
-    ql.items.push({ id: 'q' + (++ql.seq), kind: 'web', url: '', title: ev.title || 'agent 任务', hwnd: String(ev.hwnd), agent: true, loading: false });
+    const it = { id: 'q' + (++ql.seq), kind: 'web', url: '', title: ev.title || 'agent 任务', hwnd: String(ev.hwnd), agent: !!ev.agent, loading: false };
+    ql.items.push(it);
+    if (panel.open) qlActivate(it);
+    else api.qlShow(ev.hwnd, false);
     qlRenderTabs();
   } else if (ev.type === 'gone') {
     ql.bg = ql.bg.filter(b => String(b.hwnd) !== String(ev.hwnd)); // 窗口没了，后台列表同步清掉
