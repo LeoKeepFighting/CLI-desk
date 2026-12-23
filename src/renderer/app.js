@@ -1475,8 +1475,9 @@ async function refreshClashMini() {
     if (clashMini.node !== node) clashMini.delay = null;
     clashMini.group = gname; clashMini.node = node;
     renderClashBar();
-    // 这个 sidecar 内核不支持按需延迟测试(?timeout&url 被忽略,0ms 返回缓存对象),
-    // 只能读 Verge 周期测试(默认约5分钟一次)留下的 history;在 Verge 里切节点会立刻补测
+    // 面板不自行发起按需测试,只读 mihomo history;history 由 Verge 内置 Rust 后台任务维护
+    // (启动/切订阅全量一轮 + 约每 5 分钟周期轮),无需打开 Verge 窗口(2026-12-23 起;
+    // 旧注释"按需测试是 no-op"已被实测推翻:管道 delay 端点会真实写入 history)
     const d = await api.clashApi('GET', '/proxies/' + encodeURIComponent(node));
     const hist = d.ok && d.data && Array.isArray(d.data.history) ? d.data.history : null;
     const last = hist && hist.length ? hist[hist.length - 1] : null;
@@ -1618,8 +1619,8 @@ function renderClashPanel() {
   }
 }
 
-// 节点延迟:只读 Verge 周期测试留下的 history(sidecar 内核按需测试是 no-op,实测 0ms 无新记录;
-// verge 自己约每 5 分钟测一轮并写入 history),30s 重读一轮并重新排序;6 并发
+// 节点延迟:只读 mihomo history(由 Verge Rust 后台任务维护:启动/切订阅一轮 + 约每 5 分钟周期轮,
+// 无需打开 Verge 窗口),30s 重读一轮并重新排序;6 并发
 async function refreshNodeDelays(force) {
   if (!clashPS.open || !clashProxies || clashPS.delaysRunning) return;
   const curGroup = (clashPS.group && clashProxies[clashPS.group]) ? clashPS.group : pickMainGroup(clashProxies);
