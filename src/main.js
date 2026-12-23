@@ -262,7 +262,7 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
     env: childEnv(),
     useConpty: true,
   });
-  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '' };
+  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0 };
   terms.set(termId, t);
   if (warn) send('pty:data', termId, warn);
   // resume 首字节遥测（issue 02"手动 resume 空白"的二分位）：日志里缺 firstData 行
@@ -279,7 +279,16 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
     t.lastOut = Date.now(); // 停止守卫用:最近是否有任务在活动
     t.recent = (t.recent + data).slice(-2048); // 哨兵环形缓冲：arm() 时立查（见 scheduleAutoContinue）
     t.buf += data;
-    if (!t.timer) {
+    // resize 后的 settle 窗口内不合并：ConPTY 的旧尺寸重画帧和新尺寸重画帧是相隔几十 ms 的
+    // 两次写入，16ms 合并可能把两帧并进同一个 chunk；渲染进程把整 chunk 按旧尺寸写完才切尺寸，
+    // chunk 里的新尺寸帧就失去修复作用，缓冲区留下旧宽度行，缩窄后被重新折行 = 持续乱码
+    // （2026-12-23 ql-diag seq=3 实测：合并轮乱码、分帧轮干净）。窗口内逐段独立发 chunk
+    // 保帧边界；窗口外照旧 16ms 合并减少 IPC 次数。
+    if (t.rzAt && Date.now() - t.rzAt < 300) {
+      if (t.timer) { clearTimeout(t.timer); t.timer = null; }
+      const chunk = t.buf; t.buf = '';
+      send('pty:data', termId, chunk);
+    } else if (!t.timer) {
       t.timer = setTimeout(() => {
         t.timer = null;
         const chunk = t.buf; t.buf = '';
@@ -369,6 +378,7 @@ ipcMain.handle('pty:new', (_e, { termId, cwd, cols, rows }) => {
 ipcMain.on('pty:write', (_e, termId, data) => { terms.get(termId)?.proc.write(data); });
 ipcMain.on('pty:resize', (_e, termId, cols, rows) => {
   const t = terms.get(termId);
+  if (t) t.rzAt = Date.now();
   if (t && cols > 0 && rows > 0) { try { t.proc.resize(cols, rows); } catch { } }
 });
 ipcMain.handle('pty:kill', (_e, termId) => {
