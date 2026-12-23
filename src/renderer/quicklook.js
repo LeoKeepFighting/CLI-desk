@@ -101,13 +101,13 @@ function qlKillBg(hwnd) {
   ql.bg.splice(i, 1);
   api.qlClose(hwnd);
   if (!ql.bg.length) ql.bgOpen = false;
-  qlRenderTabs(); qlRenderBgPop();
+  qlRenderTabs(); qlRenderBgPop(); qlBgCover();
 }
 function qlRestoreBg(hwnd) {
   const i = ql.bg.findIndex(b => String(b.hwnd) === String(hwnd));
   if (i < 0) return;
   const b = ql.bg.splice(i, 1)[0];
-  ql.bgOpen = false;
+  ql.bgOpen = false; qlBgCovered = null; // 激活接管显隐，cover 不用恢复旧窗口
   const it = { id: 'q' + (++ql.seq), kind: 'web', url: '', title: b.title, hwnd: String(b.hwnd), agent: true, loading: false };
   ql.items.push(it);
   qlRenderBgPop();
@@ -285,7 +285,7 @@ async function qlShowStart(it) {
 // ---------------- 事件 ----------------
 document.querySelector('#side-panel').addEventListener('click', e => {
   const bgE = e.target.closest('#ql-bg-entry');
-  if (bgE) { e.stopPropagation(); ql.bgOpen = !ql.bgOpen; qlDiag('[bg-click] bgOpen=' + ql.bgOpen + ' len=' + ql.bg.length); qlRenderTabs(); qlRenderBgPop(); return; }
+  if (bgE) { e.stopPropagation(); ql.bgOpen = !ql.bgOpen; qlDiag('[bg-click] bgOpen=' + ql.bgOpen + ' len=' + ql.bg.length); qlRenderTabs(); qlRenderBgPop(); qlBgCover(); return; }
   const x = e.target.closest('[data-qlx]');
   if (x) { e.stopPropagation(); const it = ql.items.find(i => i.id === x.dataset.qlx); if (it) qlCloseItem(it); return; }
   const t = e.target.closest('[data-ql]');
@@ -299,11 +299,23 @@ const syncToggle = () => $('#btn-ego').classList.toggle('on', panel.open);
 panel.onOpened = () => { qlRenderTabs(); requestAnimationFrame(syncToggle); };
 panel.onNew = qlNewStart;
 panel.onClosed = () => { ql.bgOpen = false; for (const x of ql.items) if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); syncToggle(); };
+// 后台浮层在标签栏正下方 = 网页覆盖窗的区域：原生窗口永远盖在 DOM 上面，浮层开着时
+// 先把活动覆盖窗藏起来（和模态框的 covered 逻辑同款），否则浮层"开了也看不见"
+let qlBgCovered = null;
+function qlBgCover() {
+  const it = qlActive();
+  if (ql.bgOpen && it && isNative(it) && it.hwnd) {
+    if (qlBgCovered !== String(it.hwnd)) { api.qlShow(it.hwnd, false); qlBgCovered = String(it.hwnd); }
+  } else if (qlBgCovered) {
+    const h = qlBgCovered; qlBgCovered = null;
+    if (panel.open && !ql.covered && it && String(it.hwnd) === h) { qlPlace(); api.qlShow(it.hwnd, true); }
+  }
+}
 // 点浮层和角标以外的地方：收起后台窗口浮层
 document.addEventListener('click', e => {
   if (!ql.bgOpen) return;
   if (e.target.closest('#ql-bg-pop') || e.target.closest('#ql-bg-entry')) return;
-  ql.bgOpen = false; qlRenderTabs(); qlRenderBgPop();
+  ql.bgOpen = false; qlRenderTabs(); qlRenderBgPop(); qlBgCover();
 }, true);
 
 api.onQlEvent(ev => {
@@ -318,8 +330,9 @@ api.onQlEvent(ev => {
     // watcher 认领回来的窗口：按主进程的判级结果打 agent 标记（弹窗/自开窗口=用户标签，任务空间=agent 标签）。
     // 面板开着就直接激活显示（围观/接管都方便），面板收起时先藏起来，开面板时再显示
     if (ql.items.some(i => String(i.hwnd) === String(ev.hwnd))) return;
-    // 同一个空间 ego 有时会开两个窗口（导航时机不同）：标题相同的 agent 窗口只留一个标签
-    const dup = ql.items.find(i => i.agent && i.title === ev.title) || ql.bg.find(b => b.title === ev.title);
+    // ego 一次导航有时会开两个窗口（一个可见一个隐藏）：标题相同的只留一个标签。
+    // 注意不能只匹配 agent 标签——弹窗第一个被认领的往往是可见的（用户标签），第二个隐藏的重复窗口靠这条忽略
+    const dup = ql.items.find(i => i.title === ev.title) || ql.bg.find(b => b.title === ev.title);
     if (dup) {
       // 新来的窗口是可见的（在渲染页面）而标签指着藏着的窗口：把标签迁到活窗口上
       if (ev.visible) {
