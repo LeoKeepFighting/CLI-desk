@@ -98,10 +98,10 @@ function qlRenderBgPop() {
 function qlKillBg(hwnd) {
   const i = ql.bg.findIndex(b => String(b.hwnd) === String(hwnd));
   if (i < 0) return;
-  ql.bg.splice(i, 1);
+  // 只发 WM_CLOSE，等 gone 事件（窗口真死）才清列表：ego 对任务空间窗口会弹确认框，
+  // 取消时窗口还活着，乐观删除会让后台列表"看起来已经关了"但窗口/任务状态不一致
+  qlDiag('[kill-bg] ' + hwnd);
   api.qlClose(hwnd);
-  if (!ql.bg.length) ql.bgOpen = false;
-  qlRenderTabs(); qlRenderBgPop(); qlBgCover();
 }
 function qlRestoreBg(hwnd) {
   const i = ql.bg.findIndex(b => String(b.hwnd) === String(hwnd));
@@ -353,6 +353,8 @@ api.onQlEvent(ev => {
     qlRenderTabs();
   } else if (ev.type === 'gone') {
     ql.bg = ql.bg.filter(b => String(b.hwnd) !== String(ev.hwnd)); // 窗口没了，后台列表同步清掉
+    if (!ql.bg.length) ql.bgOpen = false;
+    qlRenderTabs(); qlRenderBgPop(); qlBgCover();
     const it = ql.items.find(i => String(i.hwnd) === String(ev.hwnd));
     if (it) {
       it.hwnd = null;
