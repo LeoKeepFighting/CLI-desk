@@ -1620,12 +1620,14 @@ function renderClashPanel() {
 }
 
 // 节点延迟:只读 mihomo history(由 Verge Rust 后台任务维护:启动/切订阅一轮 + 约每 5 分钟周期轮,
-// 无需打开 Verge 窗口),30s 重读一轮并重新排序;6 并发
+// 无需打开 Verge 窗口),30s 重读一轮并重新排序;6 并发。
+// 覆盖全部成员、不做截断:活节点可能排在成员列表尾部(订阅池前段大面积失效时),
+// 先截断会让活节点永远测不到、渲染成"超时"(本地管道 GET 很轻,全量轮转无压力)
 async function refreshNodeDelays(force) {
   if (!clashPS.open || !clashProxies || clashPS.delaysRunning) return;
   const curGroup = (clashPS.group && clashProxies[clashPS.group]) ? clashPS.group : pickMainGroup(clashProxies);
   const g = curGroup && clashProxies[curGroup];
-  const nodes = g && Array.isArray(g.all) ? g.all.slice(0, 120) : [];
+  const nodes = g && Array.isArray(g.all) ? g.all : [];
   if (!nodes.length) return;
   const now = Date.now();
   const todo = force ? nodes : nodes.filter(n => {
