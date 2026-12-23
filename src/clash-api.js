@@ -1,17 +1,19 @@
 'use strict';
 // Clash Verge 的 mihomo 内核 API 客户端。
 // Verge 关闭了 TCP 控制口(external-controller 置空,9097 拒连),只留命名管道:
-//   \\.\pipe\verge-mihomo-sidecar-release-<hash>
+//   服务模式:  \\.\pipe\verge-mihomo-production-<hash>
+//   sidecar:  \\.\pipe\verge-mihomo-sidecar-release-<hash>
 // 管道里说的是和 TCP 控制口一样的 HTTP 语义,所以这里手写 HTTP 帧走 net.connect(管道)。
 // 只读/运行时控制(切节点、切模式、看连接);不碰 verge.yaml。
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
 
-const PIPE_RE = /^verge-mihomo-sidecar-/;
+// 两种管道前缀都认(Verge 同一时刻只跑一种形态)
+const PIPE_RE = /^verge-mihomo-/;
 const PIPE_DIR = '\\\\.\\pipe\\';
 
-// 在命名管道目录里找 mihomo 的 sidecar 管道;返回完整路径(\\.\pipe\<name>),找不到返回 null
+// 在命名管道目录里找 mihomo 管道;返回完整路径(\\.\pipe\<name>),找不到返回 null
 function findPipe(dir = PIPE_DIR) {
   try {
     const name = fs.readdirSync(dir).find(n => PIPE_RE.test(n));

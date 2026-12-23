@@ -13,14 +13,17 @@ function tmpDir(files) {
   return dir;
 }
 
-test('findPipe: 只认 verge-mihomo-sidecar-*,返回完整路径', () => {
-  const dir = tmpDir(['verge-mihomo-sidecar-release-abc123', 'other.txt', 'verge-mihomo-x']);
-  assert.strictEqual(clashApi.findPipe(dir), path.join(dir, 'verge-mihomo-sidecar-release-abc123'));
+test('findPipe: production-*(服务模式)与 sidecar-* 管道都认,返回完整路径', () => {
+  // 服务模式管道名是 verge-mihomo-production-<hash>,sidecar 模式是 verge-mihomo-sidecar-release-<hash>
+  const prodDir = tmpDir(['verge-mihomo-production-abc123', 'other.txt', 'verge-mihomo-x']);
+  assert.strictEqual(clashApi.findPipe(prodDir), path.join(prodDir, 'verge-mihomo-production-abc123'));
+  const sideDir = tmpDir(['verge-mihomo-sidecar-release-def456', 'other.txt']);
+  assert.strictEqual(clashApi.findPipe(sideDir), path.join(sideDir, 'verge-mihomo-sidecar-release-def456'));
   assert.strictEqual(clashApi.findPipe(tmpDir(['other.txt'])), null);
   assert.strictEqual(clashApi.findPipe(path.join(os.tmpdir(), 'no-such-dir-xyz')), null);
-  // 真实管道目录:拼出来必须是 \\.\pipe\<name> 形态
+  // 真实管道目录:找到时必须是 \\.\pipe\verge-mihomo-<name> 形态
   const real = clashApi.findPipe();
-  if (real) assert.ok(real.startsWith('\\\\.\\pipe\\verge-mihomo-sidecar-'), real);
+  if (real) assert.ok(real.startsWith('\\\\.\\pipe\\verge-mihomo-'), real);
 });
 
 // 假管道:connector 返回一个 EventEmitter 假 sock,记录写出的帧,按脚本回响应
