@@ -10,6 +10,7 @@
 
 const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false };
 let qlOpening = 0; // 正在等待 ego 开窗的标签数：认领自动激活要避开这段时间，否则会把刚开的标签顶掉藏起来
+const qlDiag = m => api.qlDiag(m); // 诊断日志（E:\Project\04-temp\ql-diag.log）
 const QL_MAX_WEB = 8;
 const QL_RECENT_FILES = 5;
 const QL_HOME = 'https://www.bing.com/';
@@ -37,6 +38,7 @@ function qlRenderTabs() {
 }
 
 function qlActivate(it) {
+  qlDiag('[activate] ' + (it && it.hwnd) + ' agent=' + !!(it && it.agent) + ' title=' + (it && qlTitle(it)));
   for (const x of ql.items) if (isNative(x) && x.hwnd && x !== it) api.qlShow(x.hwnd, false);
   ql.activeId = it.id;
   if (isNative(it)) qlShowNative(it);
@@ -49,6 +51,7 @@ function qlActivate(it) {
 }
 
 function qlCloseItem(it) {
+  qlDiag('[close-item] ' + (it && it.hwnd) + ' agent=' + !!(it && it.agent) + ' title=' + (it && qlTitle(it)));
   const idx = ql.items.indexOf(it);
   if (idx < 0) return;
   ql.items.splice(idx, 1);
@@ -74,6 +77,7 @@ function qlBgPop() {
   return pop;
 }
 function qlToBackground(it) {
+  qlDiag('[to-bg] ' + it.hwnd);
   if (it.hwnd) api.qlShow(it.hwnd, false);
   if (!ql.bg.some(b => String(b.hwnd) === String(it.hwnd))) {
     ql.bg.push({ hwnd: String(it.hwnd), title: qlTitle(it) });
@@ -160,8 +164,10 @@ async function qlOpenWeb(url) {
   qlRememberUrl(url);
   qlActivate(it);
   qlOpening++;
+  qlDiag('[openWeb-start] ' + url);
   const r = await api.qlOpenWeb(url);
   qlOpening--;
+  qlDiag('[openWeb-done] ok=' + r.ok + ' hwnd=' + r.hwnd + ' activeId=' + ql.activeId + ' item=' + it.id);
   if (!ql.items.includes(it)) { if (r.ok) api.qlClose(r.hwnd); return; } // 等待期间标签被关了
   it.loading = false;
   if (r.ok) { it.hwnd = r.hwnd; if (r.title) it.title = r.title; }
@@ -178,6 +184,7 @@ function qlRememberUrl(url) {
 
 // ---------------- 网页的面板 ----------------
 function qlShowNative(it) {
+  qlDiag('[show-native] ' + it.hwnd + ' covered=' + ql.covered + ' active=' + (ql.activeId === it.id));
   const ui = openPanel(it.kind, {
     onResize: qlPlace,
     onClose: () => { if (it.hwnd) api.qlShow(it.hwnd, false); },
@@ -278,7 +285,7 @@ async function qlShowStart(it) {
 // ---------------- 事件 ----------------
 document.querySelector('#side-panel').addEventListener('click', e => {
   const bgE = e.target.closest('#ql-bg-entry');
-  if (bgE) { e.stopPropagation(); ql.bgOpen = !ql.bgOpen; qlRenderTabs(); qlRenderBgPop(); return; }
+  if (bgE) { e.stopPropagation(); ql.bgOpen = !ql.bgOpen; qlDiag('[bg-click] bgOpen=' + ql.bgOpen + ' len=' + ql.bg.length); qlRenderTabs(); qlRenderBgPop(); return; }
   const x = e.target.closest('[data-qlx]');
   if (x) { e.stopPropagation(); const it = ql.items.find(i => i.id === x.dataset.qlx); if (it) qlCloseItem(it); return; }
   const t = e.target.closest('[data-ql]');
@@ -323,6 +330,7 @@ api.onQlEvent(ev => {
       return;
     }
     ql.bg = ql.bg.filter(b => String(b.hwnd) !== String(ev.hwnd));
+    qlDiag('[adopted] ' + ev.hwnd + ' [' + ev.title + '] agent=' + !!ev.agent + ' visible=' + !!ev.visible + ' panel=' + panel.open + ' opening=' + qlOpening);
     const it = { id: 'q' + (++ql.seq), kind: 'web', url: '', title: ev.title || 'agent 任务', hwnd: String(ev.hwnd), agent: !!ev.agent, loading: false };
     ql.items.push(it);
     // 面板开着就直接激活显示（围观/接管）；但有网页正在打开时别抢 activeId——

@@ -924,7 +924,7 @@ const egoHelper = {
         const line = this.buf.slice(0, i).replace(/\r$/, '');
         this.buf = this.buf.slice(i + 1);
         const [id, kind, payload = ''] = line.split('\t');
-        if (id === '0') { if (kind === 'event') { try { send('ql:event', JSON.parse(payload)); } catch { } } continue; }
+        if (id === '0') { if (kind === 'event') { qlDiag('[EV] ' + payload); try { send('ql:event', JSON.parse(payload)); } catch { } } continue; }
         const w = this.wait.get(id);
         if (!w) continue;
         this.wait.delete(id); clearTimeout(w.timer);
@@ -955,6 +955,16 @@ const cleanTitle = t => String(t || '').replace(/[\u200b-\u200f\u2060-\u2064\ufe
 const hostHwnd = () => win.getNativeWindowHandle().readBigUInt64LE(0).toString();
 const physical = n => Math.round(n * screen.getDisplayMatching(win.getBounds()).scaleFactor * win.webContents.getZoomFactor());
 
+// 速览窗诊断日志：排查认领/显示/z 序问题用，渲染进程经 ql:diag 共用这一个文件
+const QL_DIAG = 'E:\\Project\\04-temp\\ql-diag.log';
+function qlDiag(msg) {
+  try {
+    const st = fs.existsSync(QL_DIAG) ? fs.statSync(QL_DIAG) : null;
+    if (st && st.size > 1048576) fs.renameSync(QL_DIAG, QL_DIAG + '.1');
+    fs.appendFileSync(QL_DIAG, '[' + new Date().toISOString().slice(11, 23) + '] ' + msg + '\n');
+  } catch { }
+}
+ipcMain.on('ql:diag', (_e, msg) => qlDiag('[R] ' + msg));
 ipcMain.handle('ql:status', () => ({ supported: process.platform === 'win32', installed: !!egoExe() }));
 ipcMain.handle('ql:openWeb', async (_e, url) => {
   if (process.platform !== 'win32') return { ok: false, reason: 'unsupported' };
@@ -963,15 +973,16 @@ ipcMain.handle('ql:openWeb', async (_e, url) => {
   url = String(url || '');
   if (!/^https?:\/\//i.test(url)) return { ok: false, reason: 'bad-url' };
   const r = await egoHelper.call('open', [exe, '--app="' + url.replace(/"/g, '%22') + '"'], 20000);
-  if (!r.ok || !r.data) return { ok: false, reason: 'launch-failed', error: r.error };
+  if (!r.ok || !r.data) { qlDiag('[openWeb] ' + url + ' -> launch-failed ' + (r.error || '')); return { ok: false, reason: 'launch-failed', error: r.error }; }
   const a = await egoHelper.call('attach', [r.data.hwnd, hostHwnd()]);
-  if (!a.ok) return { ok: false, reason: 'error', error: a.error };
+  if (!a.ok) { qlDiag('[openWeb] ' + url + ' -> attach-failed ' + (a.error || '')); return { ok: false, reason: 'error', error: a.error }; }
+  qlDiag('[openWeb] ' + url + ' -> hwnd=' + r.data.hwnd + ' title=' + cleanTitle(r.data.title));
   return { ok: true, hwnd: r.data.hwnd, title: cleanTitle(r.data.title) };
 });
-ipcMain.on('ql:anchor', (_e, hwnd, rc) => { egoHelper.call('anchor', [hwnd, physical(rc.right), physical(rc.top), physical(rc.bottom), physical(rc.width)]); });
-ipcMain.on('ql:show', (_e, hwnd, visible) => { egoHelper.call('show', [hwnd, visible ? 1 : 0]); });
+ipcMain.on('ql:anchor', (_e, hwnd, rc) => { qlDiag('[anchor] ' + hwnd + ' w=' + rc.width + ' top=' + rc.top); egoHelper.call('anchor', [hwnd, physical(rc.right), physical(rc.top), physical(rc.bottom), physical(rc.width)]); });
+ipcMain.on('ql:show', (_e, hwnd, visible) => { qlDiag('[show] ' + hwnd + ' -> ' + visible); egoHelper.call('show', [hwnd, visible ? 1 : 0]); });
 ipcMain.on('ql:nav', (_e, hwnd, n) => { egoHelper.call('appcmd', [hwnd, n]); });
-ipcMain.handle('ql:close', (_e, hwnd) => egoHelper.call('close', [hwnd]));
+ipcMain.handle('ql:close', (_e, hwnd) => { qlDiag('[close] ' + hwnd); return egoHelper.call('close', [hwnd]); });
 app.on('will-quit', () => { if (egoHelper.proc) try { egoHelper.proc.kill(); } catch { } });
 
 // ---------- agent 窗口自动认领 ----------
@@ -1020,6 +1031,7 @@ setInterval(async () => {
   try {
     const r = await egoHelper.call('findfree', [], 8000);
     if (!r.ok || !Array.isArray(r.data) || !r.data.length) return;
+    qlDiag('[watch] free=' + r.data.map(w => w.hwnd + '[' + w.title + ']vis=' + w.visible).join(' , '));
     // ego 异常重启时的默认窗口（新标签页 / 恢复页面询问）不是任务空间，不收
     const SKIP = new Set(['新标签页', '要恢复页面吗']);
     let names; // undefined = 还没查；null = 查了但不可用
@@ -1028,9 +1040,10 @@ setInterval(async () => {
       if (SKIP.has(title)) continue;
       if (names === undefined) names = await agentSpaceNames();
       const a = await egoHelper.call('attach', [w.hwnd, hostHwnd()]);
-      if (!a.ok) continue;
+      if (!a.ok) { qlDiag('[watch] attach-failed ' + w.hwnd + ' ' + (a.error || '')); continue; }
       let agent = !w.visible; // 隐藏=agent（任务空间创建时隐藏）、可见=用户（弹窗/自开窗口）
       if (names && names.includes(title)) agent = true; // 快照命中任务空间名 → 一律 agent
+      qlDiag('[watch] adopted ' + w.hwnd + ' [' + title + '] agent=' + agent);
       send('ql:event', { type: 'adopted', hwnd: w.hwnd, title, agent, visible: !!w.visible });
     }
   } catch { } finally { qlAdopting = false; }

@@ -278,6 +278,8 @@ public static class EgoHost {
         foreach (var k in gone) managed.Remove(k);
       }
       foreach (var k in gone) Write("0\tevent\t{\"type\":\"gone\",\"hwnd\":\"" + k + "\"}");
+      // 标题变化（导航/换页）通知渲染进程更新标签标题
+      foreach (var m in titles) Write("0\tevent\t{\"type\":\"title\",\"hwnd\":\"" + m.hwnd.ToInt64() + "\",\"title\":\"" + Esc(m.title) + "\"}");
     }
   }
 
