@@ -52,7 +52,13 @@
 4. 托盘三态 + 前台/最小化联动（现在 Follow 线程那套语义要在 Rust 重建）
 5. 重启恢复钩子（auto-continue）与新进程模型的配合
 
-## 四、带不走、要重建的
+## 四、ego-lite 仓库阅读结论（2026-12-23）
+
+- 仓库内容 MIT；**浏览器本体是独立免费二进制、不开源**——不可 fork/重建引擎，只能走外部接口（现状如此，重写后亦如此）
+- 桥的能力缺口：ego 的引擎级定制 Snapshot 无现成等价物，二期用 CDP Accessibility/DOM 快照近似；Space 隔离（隐藏 view + 认领）与 code-based 单段式（agent 发 JS 片段一次执行）桥均可等价自建
+- 内嵌 view 用独立 session partition：清理状态可独立做，不受 ego "清 cookie 波及整 profile" 的限制
+
+## 五、带不走、要重建的
 
 - Electron 便利件：titleBarOverlay、updater 打包链、preload IPC 模型（Tauri 用 command/invoke 替代）
 - Node 生态杂项（如有 npm 依赖深度耦合处需逐个替换）
