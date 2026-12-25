@@ -294,6 +294,29 @@ function qlObserveSlot() {
   qlSlotRO = new ResizeObserver(() => { const it = qlActive(); if (it && isWebTab(it)) qlSyncBounds(it); });
   qlSlotRO.observe(slot);
 }
+// 拖宽兜底：拖动中按帧强制同步 bounds（ResizeObserver 之外的保险），松手再强制一次并记诊断日志
+let qlDragSyncQueued = false, qlDragActive = false;
+window.addEventListener('mousemove', () => {
+  const dragging = !!document.querySelector('#panel-resizer.dragging');
+  if (dragging) qlDragActive = true;
+  if (!dragging || qlDragSyncQueued) return;
+  qlDragSyncQueued = true;
+  requestAnimationFrame(() => {
+    qlDragSyncQueued = false;
+    const it = qlActive();
+    if (it && isWebTab(it) && panel.open) qlSyncBounds(it);
+  });
+});
+window.addEventListener('mouseup', () => {
+  if (!qlDragActive) return;
+  qlDragActive = false;
+  const it = qlActive();
+  if (it && isWebTab(it) && panel.open) {
+    qlSyncBounds(it);
+    const r = qlSlotRect();
+    if (r) qlDiag('[bounds-force] ' + JSON.stringify(r));
+  }
+});
 
 // ---------------- 开始页：浏览器 / 最近文件 / 粘贴路径 / 工作空间 ----------------
 function qlNewStart() {
@@ -366,13 +389,14 @@ document.querySelector('#side-panel').addEventListener('auxclick', e => {
 const syncToggle = () => $('#btn-ego').classList.toggle('on', panel.open);
 panel.onOpened = () => { qlRenderTabs(); requestAnimationFrame(syncToggle); };
 panel.onNew = qlNewStart;
-// 关闭动画：有活动 view 标签才滑出（from=槽位，to=右移 14px，与 panel-out 的 translateX 同量）
+// 关闭动画：有活动 view 标签才退场。网页无 alpha 不能渐隐——只滑 14px 肉眼看不出移动，
+// 面板淡出后网页还亮着才消失很突兀；所以让网页滑出窗口右缘（真"滑走"），面板框照常淡出+14px。
 panel.onCloseAnim = () => {
   const it = qlActive();
   if (!it || !isWebTab(it)) return null;
   const r = qlSlotRect();
   if (!r) return null;
-  return { action: 'close', tabId: it.id, from: r, to: { x: r.x + 14, y: r.y, width: r.width, height: r.height } };
+  return { action: 'close', tabId: it.id, from: r, to: { x: innerWidth, y: r.y, width: r.width, height: r.height } };
 };
 panel.onClosed = () => { ql.bgOpen = false; for (const x of ql.items) { if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false }); else if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); } syncToggle(); };
 // 后台浮层在标签栏正下方 = 网页覆盖窗的区域：view / 原生窗口都永远盖在 DOM 上面，浮层开着时
@@ -404,7 +428,11 @@ document.addEventListener('click', e => {
 }, true);
 
 api.onQlEvent(ev => {
-  if (ev.type === 'view-loaded') {
+  if (ev.type === 'view-open-url') {
+    // 网页里 window.open / 右键"打开链接"：在速览窗开新标签，不弹独立窗口
+    const u = String(ev.url || '');
+    if (/^https?:\/\//i.test(u)) qlOpenWeb(u);
+  } else if (ev.type === 'view-loaded') {
     const it = ql.items.find(i => i.id === ev.tabId);
     if (!it) { api.qlViewClose({ tabId: ev.tabId }); return; } // 等待期间标签被关了：补关 view
     const hadError = !!it.error;

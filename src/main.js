@@ -1001,10 +1001,12 @@ ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); 
 ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
   const q = ensureQlViews();
   if (!q || !tabId || !from || !to) return;
+  const okRect = r => [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width >= 0 && r.height >= 0;
+  if (!okRect(from) || !okRect(to)) return;
   if (qlAnimTimer) { clearInterval(qlAnimTimer); qlAnimTimer = null; }
   const size = win.getContentSize();
-  const a = slotToViewBounds(from, size);
-  const b = slotToViewBounds(to, size);
+  const a = slotToViewBounds(from, size); // from 侧 clamp 防越界（Review Focus 2）
+  const b = to; // to 允许越出窗口（关闭时网页滑出右缘退场；子 view 会被窗口裁剪，不会重排）
   q.setBounds(tabId, a); // 起跑位与 CSS 动画起点一致
   qlDiag('[view-anim] ' + action + ' tab=' + tabId);
   const t0 = Date.now();

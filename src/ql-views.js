@@ -1,6 +1,6 @@
 'use strict';
 // 速览窗内嵌 view 生命周期（WebContentsView，E45）。计划②③复用，签名锁定。
-const { WebContentsView } = require('electron');
+const { WebContentsView, Menu, BrowserWindow, clipboard } = require('electron');
 
 const PARTITION = 'persist:ql-web';
 
@@ -13,6 +13,25 @@ function createQlViews({ win, emit }) {
     _views.set(tabId, view);
     win.contentView.addChildView(view);
     const wc = view.webContents;
+    // window.open / target=_blank：不弹独立窗口，转渲染进程开新标签（deny 默认行为）
+    wc.setWindowOpenHandler(({ url: u }) => {
+      if (_views.has(tabId)) emit({ type: 'view-open-url', tabId, url: String(u || '') });
+      return { action: 'deny' };
+    });
+    // 右键菜单（浏览器基线行为）：打开链接(新标签) / 后退 / 前进 / 重新加载 / 复制链接 / 复制选中
+    wc.on('context-menu', (_e, props) => {
+      const t = [];
+      if (props.linkURL) t.push({ label: '打开链接（新标签）', click: () => { if (_views.has(tabId)) emit({ type: 'view-open-url', tabId, url: props.linkURL }); } });
+      t.push(
+        { label: '后退', enabled: wc.navigationHistory.canGoBack(), click: () => nav(tabId, 1) },
+        { label: '前进', enabled: wc.navigationHistory.canGoForward(), click: () => nav(tabId, 2) },
+        { type: 'separator' },
+        { label: '重新加载', click: () => wc.reload() },
+        { label: '复制链接地址', click: () => clipboard.writeText(wc.getURL()) },
+      );
+      if (props.selectionText) t.push({ type: 'separator' }, { label: '复制选中内容', click: () => clipboard.writeText(props.selectionText) });
+      try { Menu.buildFromTemplate(t).popup({ window: BrowserWindow.fromWebContents(wc) }); } catch { }
+    });
     wc.on('did-finish-load', () => {
       if (!_views.has(tabId)) return;
       emit({ type: 'view-loaded', tabId, url: wc.getURL(), title: wc.getTitle() });
