@@ -39,7 +39,7 @@ const DEFAULT_CONFIG = {
   syncClaudeTheme: true,  // 让 claude 自己的配色跟随应用浅/深色
   showUsage: true,        // 侧边栏显示 5 小时 / 每周额度
   qlRecentFiles: [],      // 速览窗里最近打开过的文件（最多 5 条）
-  linkTarget: 'quicklook', // 网页链接打开方式：quicklook 速览窗（嵌入的 ego）| ego 独立 ego 窗口 | system 系统浏览器
+  linkTarget: 'quicklook', // 网页链接打开方式：quicklook 速览窗 | system 系统浏览器
   statuslineRefresh: 1,    // 状态栏跟随窗口宽度重排的检查间隔（秒），0 = 关闭；只对 Windows 生效
 };
 let config = { ...DEFAULT_CONFIG };
@@ -49,6 +49,8 @@ function saveConfig() {
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
 }
 if (config.openLinksInEgo === false && !config.linkTargetMigrated) { config.linkTarget = 'system'; config.linkTargetMigrated = true; }
+// 一次性迁移：ego 独立窗口选项已拆除，老配置 linkTarget=ego 归一为速览窗
+if (config.linkTarget === 'ego') { config.linkTarget = 'quicklook'; try { saveConfig(); } catch { } }
 // 一次性迁移：老配置里启动参数为空的，补上默认的跳过权限参数；之后用户手动清空也不会再加回来
 if (!config.argsDefaultApplied) {
   if (!String(config.claudeArgs || '').trim()) config.claudeArgs = DEFAULT_CONFIG.claudeArgs;
@@ -878,95 +880,19 @@ ipcMain.handle('file:watch', (_e, p) => {
   } catch { }
 });
 ipcMain.handle('shell:showItem', (_e, p) => { if (typeof p === 'string' && path.isAbsolute(p)) shell.showItemInFolder(p); });
-// 打开网页：默认交给 ego lite（Chromium 内核，传网址会在已开的窗口里新开标签页；没开就启动它），
-// 没装 ego 或在设置里关掉时用系统默认浏览器
+// 打开网页：quicklook → 速览窗（渲染进程内嵌 view），system → 系统默认浏览器
 function openUrl(url, target) {
   url = String(url || '');
   if (!/^https?:\/\//i.test(url)) return { ok: false };
   target = target || config.linkTarget || 'quicklook';
   // 速览窗由渲染进程负责（比如页面里 window.open 出来的链接）
-  const exe = egoExe();
-  if (target === 'quicklook' && process.platform === 'win32' && exe) { send('ql:openUrl', url); return { ok: true, via: 'quicklook' }; }
-  if (target !== 'system' && process.platform === 'win32' && exe) {
-    try {
-      const p = spawn(exe, [url], { detached: true, stdio: 'ignore' });
-      p.on('error', () => shell.openExternal(url));
-      p.unref();
-      return { ok: true, via: 'ego' };
-    } catch { }
-  }
+  if (target === 'quicklook' && process.platform === 'win32') { send('ql:openUrl', url); return { ok: true, via: 'quicklook' }; }
   shell.openExternal(url);
   return { ok: true, via: 'system' };
 }
 ipcMain.handle('shell:openExternal', (_e, url, target) => openUrl(url, target || 'system'));
-ipcMain.handle('link:openInEgo', (_e, url) => openUrl(url, 'ego'));
 
-// ---------- 速览窗：嵌入专用的 ego 窗口（Windows） ----------
-// 每个网页链接用 ego 的 --app 模式开一个专用窗口（没有标签栏 / 工具栏），嵌成本窗口的子窗口。
-// 跟随由助手自己完成：它每 4ms 看一次本窗口的客户区，按锚点（离右 / 上 / 下边的距离 + 宽度）摆放。
-// 用户自己原来的 ego 窗口一律不碰。
-// ego lite 的安装位置，按顺序找：
-// ① 本项目内置的 ego-lite 目录（推荐：浏览器本体放 E:\Workstation\01-apps\CLI-desk\ego-lite）
-// ② 系统默认安装位置（所有用户 Program Files / 当前用户 AppData）
-const EGO_DIRS = [
-  path.join(__dirname, '..', 'ego-lite'),
-  path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Citro Labs', 'ego lite'),
-  path.join(process.env.LOCALAPPDATA || '', 'Citro Labs', 'ego lite'),
-];
-const egoExe = () => {
-  for (const d of EGO_DIRS) {
-    if (!d) continue;
-    const p = path.join(d, 'Application', 'ego.exe');
-    if (fs.existsSync(p)) return p;
-  }
-  return null;
-};
-const egoHelper = {
-  proc: null, seq: 0, wait: new Map(), buf: '',
-  start() {
-    if (this.proc) return;
-    const p = spawn('powershell.exe', ['-NoProfile', '-NoLogo', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'ego-helper.ps1')], { windowsHide: true });
-    this.proc = p;
-    p.stdout.setEncoding('utf8');
-    p.stdout.on('data', d => {
-      this.buf += d;
-      let i;
-      while ((i = this.buf.indexOf('\n')) >= 0) {
-        const line = this.buf.slice(0, i).replace(/\r$/, '');
-        this.buf = this.buf.slice(i + 1);
-        const [id, kind, payload = ''] = line.split('\t');
-        if (id === '0') { if (kind === 'event') { qlDiag('[EV] ' + payload); try { send('ql:event', JSON.parse(payload)); } catch { } } continue; }
-        const w = this.wait.get(id);
-        if (!w) continue;
-        this.wait.delete(id); clearTimeout(w.timer);
-        let data = null; if (kind === 'ok') { try { data = JSON.parse(payload); } catch { } }
-        w.resolve({ ok: kind === 'ok', data, error: kind === 'err' ? payload : undefined });
-      }
-    });
-    p.stderr.on('data', () => { });
-    p.on('exit', () => {
-      this.proc = null;
-      send('ql:event', { type: 'helper-exit' });
-      for (const w of this.wait.values()) { clearTimeout(w.timer); w.resolve({ ok: false, error: '助手进程退出了' }); }
-      this.wait.clear();
-    });
-  },
-  call(cmd, args = [], timeout = 10000) {
-    this.start();
-    const id = String(++this.seq);
-    return new Promise(resolve => {
-      const timer = setTimeout(() => { this.wait.delete(id); resolve({ ok: false, error: '超时' }); }, timeout);
-      this.wait.set(id, { resolve, timer });
-      this.proc.stdin.write([id, cmd, ...args.map(a => String(a).replace(/[\t\r\n]/g, ' '))].join('\t') + '\n');
-    });
-  },
-};
-// 网页标题里可能夹着零宽字符（比如飞书的隐形水印）
-const cleanTitle = t => String(t || '').replace(/[\u200b-\u200f\u2060-\u2064\ufeff\u202a-\u202e]/g, '').replace(/\s*-\s*ego$/, '').trim();
-const hostHwnd = () => win.getNativeWindowHandle().readBigUInt64LE(0).toString();
-const physical = n => Math.round(n * screen.getDisplayMatching(win.getBounds()).scaleFactor * win.webContents.getZoomFactor());
-
-// 速览窗诊断日志：排查认领/显示/z 序问题用，渲染进程经 ql:diag 共用这一个文件
+// 速览窗诊断日志：排查桥/view 问题用，渲染进程经 ql:diag 共用这一个文件
 const QL_DIAG = 'E:\\Workstation\\99-temp\\ql-diag.log';
 function qlDiag(msg) {
   try {
@@ -976,12 +902,6 @@ function qlDiag(msg) {
   } catch { }
 }
 ipcMain.on('ql:diag', (_e, msg) => qlDiag('[R] ' + msg));
-ipcMain.handle('ql:status', () => ({ supported: process.platform === 'win32', installed: !!egoExe() }));
-ipcMain.on('ql:anchor', (_e, hwnd, rc) => { qlDiag('[anchor] ' + hwnd + ' w=' + rc.width + ' top=' + rc.top); egoHelper.call('anchor', [hwnd, physical(rc.right), physical(rc.top), physical(rc.bottom), physical(rc.width)]); });
-ipcMain.on('ql:show', (_e, hwnd, visible) => { qlDiag('[show] ' + hwnd + ' -> ' + visible); egoHelper.call('show', [hwnd, visible ? 1 : 0]); });
-ipcMain.on('ql:nav', (_e, hwnd, n) => { egoHelper.call('appcmd', [hwnd, n]); });
-ipcMain.handle('ql:close', (_e, hwnd) => { qlDiag('[close] ' + hwnd); return egoHelper.call('close', [hwnd]); });
-app.on('will-quit', () => { if (egoHelper.proc) try { egoHelper.proc.kill(); } catch { } });
 
 // ---------- 速览窗内嵌 view（WebContentsView）----------
 const { createQlViews } = require('./ql-views');
@@ -1004,7 +924,7 @@ function ensureQlViews() {
     qlEmit(ev);
     // 计划② Task 4：导航即作废 refMap（旧 ref 不得误操作，Review Focus 4）；渲染进程gone 作废+分离 debugger
     if (qlSnap && ev.type === 'view-nav') qlSnap.invalidate(ev.tabId);
-    // Task 6 钩子：view 销毁（崩溃等）同步控制状态机——任务标记 closed，镜像 ego closed 态
+    // Task 6 钩子：view 销毁（崩溃等）同步控制状态机——任务标记 closed
     if (qlSnap && ev.type === 'view-gone') { qlSnap.invalidate(ev.tabId); if (qlCdp) qlCdp.detach(ev.tabId); ensureQlControl().viewGone(ev.tabId); }
   } });
   return qlViews;
@@ -1145,6 +1065,8 @@ function ensureQlBridge() {
   return qlBridge;
 }
 ipcMain.handle('ql:view-open', (_e, { tabId, url, fromTabId }) => {
+  // 白名单（防御深度）：内嵌 view 只放行 http/https；file://、javascript:、about: 等一律拒绝
+  if (!/^https?:\/\//i.test(String(url || ''))) return;
   const q = ensureQlViews(); if (q) q.open(tabId, url);
   // 继承（用户验收反馈：agent 页里 target=_blank/window.open 开的新标签曾沦为普通页）：
   // 来源页是存活任务页 → 新页入同一任务、继承来源页 origin（agent 页→agent 页，挂接页→挂接页）；
@@ -1207,73 +1129,6 @@ ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
   const drv = ensureQlAnimDriver();
   if (drv) drv.run(tabId, a, b, action === 'close' ? 300 : 220); // 关闭滑出放慢一点（验收反馈）；开启保持 220 与 panel-in 同步
 });
-
-// ---------- agent 窗口自动认领 ----------
-// agent 用 ego-browser CLI 在同一个 ego 实例里开页面：每个任务空间对应一个（初始隐藏的）顶层窗口，
-// 页面上桌面不出现独立窗口。这里定期找"没被速览窗认领的 ego 顶层窗口"（findfree 含隐藏窗口），
-// 摆成覆盖窗并通知渲染进程加一个速览标签（不抢焦点、不弹面板）。
-// 速览窗自己开的窗口记在助手的 pending/managed 里，不会被误收；
-// agent 完成任务后 ego 自己销毁窗口，助手报 gone，渲染进程随之关掉标签。
-//
-// 判级（agent / 用户标签）：任务空间窗口被 ego 创建时是隐藏的，链接弹窗/自开窗口创建时是可见的——
-// 认领瞬间按可见性判（隐藏=agent，可见=用户）；再用 ego-browser 的 listTaskSpaces() 快照校正：
-// 标题命中任务空间名一律算 agent。快照拿不到（CLI 失败 / ego 没跑）就只用可见性判。
-// 用户标签 × 是真关闭；agent 标签 × 只收起进后台列表（后台列表里有"彻底关闭"）。
-const egoBrowserExe = () => {
-  for (const d of EGO_DIRS) {
-    if (!d) continue;
-    const p = path.join(d, 'Application', 'Current', 'ego-browser.exe');
-    if (fs.existsSync(p)) return p;
-  }
-  return null;
-};
-let spaceSnap = { at: 0, names: null };
-const agentSpaceNames = () => new Promise(resolve => {
-  if (spaceSnap.names && Date.now() - spaceSnap.at < 3000) return resolve(spaceSnap.names);
-  const exe = egoBrowserExe();
-  if (!exe) return resolve(null);
-  const script = 'listTaskSpaces().then(s=>process.stdout.write(JSON.stringify((s||[]).map(x=>String(x.name||""))))).catch(()=>process.stdout.write("[]"))';
-  let buf = '', done = false, p;
-  try { p = spawn(exe, ['nodejs', '-e', script], { windowsHide: true }); } catch { return resolve(null); }
-  const finish = names => { if (done) return; done = true; clearTimeout(timer); spaceSnap = { at: Date.now(), names }; resolve(names); };
-  const timer = setTimeout(() => { try { p.kill(); } catch { } finish(null); }, 4000);
-  p.stdout.on('data', d => { buf += d; });
-  p.stdout.on('error', () => { });
-  p.on('error', () => finish(null));
-  p.on('close', () => {
-    let names = null;
-    try { const a = JSON.parse(buf.trim() || '[]'); if (Array.isArray(a)) names = a; } catch { }
-    finish(names);
-  });
-});
-let qlAdopting = false;
-setInterval(async () => {
-  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
-  if (qlAdopting) return;
-  qlAdopting = true;
-  try {
-    const r = await egoHelper.call('findfree', [], 8000);
-    if (!r.ok || !Array.isArray(r.data) || !r.data.length) return;
-    qlDiag('[watch] free=' + r.data.map(w => w.hwnd + '[' + w.title + ']vis=' + w.visible).join(' , '));
-    // ego 异常重启时的默认窗口（新标签页 / 恢复页面询问）不是任务空间，不收
-    const SKIP = new Set(['新标签页', '要恢复页面吗']);
-    let names; // undefined = 还没查；null = 查了但不可用
-    for (const w of r.data) {
-      const title = cleanTitle(w.title);
-      if (SKIP.has(title)) continue;
-      if (names === undefined) names = await agentSpaceNames();
-      const a = await egoHelper.call('attach', [w.hwnd, hostHwnd()]);
-      if (!a.ok) { qlDiag('[watch] attach-failed ' + w.hwnd + ' ' + (a.error || '')); continue; }
-      // 唯一可靠的 agent 信号 = 任务空间快照命中（ego 只给这一种标记）。可见性不再做主判：
-      // 重启后重新认领时窗口常常是隐藏的（新实例还没到前台、覆盖窗还没被显示），
-      // "隐藏=agent" 会把用户的网页窗误判成 agent（2026-12-23 用户报）。
-      // 快照降级（null）时退回旧可见性启发式兜底。
-      let agent = names ? names.includes(title) : !w.visible;
-      qlDiag('[watch] adopted ' + w.hwnd + ' [' + title + '] agent=' + agent);
-      send('ql:event', { type: 'adopted', hwnd: w.hwnd, title, agent, visible: !!w.visible });
-    }
-  } catch { } finally { qlAdopting = false; }
-}, 1500);
 
 // ---------- 配置 / 杂项 ----------
 ipcMain.handle('config:set', (_e, patch) => {
@@ -1365,18 +1220,11 @@ function createWindow() {
   // 关闭流程:点关闭 = 收进托盘,应用/引擎/会话全部留后台继续跑;
   // 真实退出只从托盘菜单"退出 CLI-desk"(quitApp 置 appQuitting 后 close 才放行)。
   // 要停引擎用侧边栏的停止按钮。
-  let egoReleased = false;
   win.on('close', e => {
     if (!appQuitting) {
       e.preventDefault();
       win.hide();
       return;
-    }
-    // 真实退出:速览窗里嵌着的专用 ego 窗口先解开,别让它们跟着本窗口被硬销毁
-    if (egoHelper.proc && !egoReleased) {
-      e.preventDefault();
-      egoReleased = true;
-      egoHelper.call('closeall', [], 1500).finally(() => { win.close(); });
     }
   });
 }
@@ -1430,23 +1278,6 @@ if (process.env.CCS_SELFTEST) {
         if (op === 'size') win.setBounds({ ...bd, width: bd.width + +a, height: bd.height + +b });
         if (op === 'min') win.minimize();
         if (op === 'restore') win.restore();
-        if (op === 'geom') egoHelper.call('geom', [a]).then(r => win.webContents.executeJavaScript('window.__geom = ' + JSON.stringify(r.data)));
-        if (op === 'lag') (async () => {
-          const samples = [];
-          for (let k = 0; k < 5; k++) {
-            const bd2 = win.getBounds();
-            const t0 = process.hrtime.bigint();
-            win.setBounds({ ...bd2, width: bd2.width + (k % 2 ? +b : -b) });
-            let ms = -1;
-            for (let n = 0; n < 200; n++) {
-              const g = (await egoHelper.call('geom', [a])).data;
-              if (g && g.want && g.have.every((v, i) => Math.abs(v - g.want[i]) <= 1)) { ms = Number(process.hrtime.bigint() - t0) / 1e6; break; }
-            }
-            samples.push(Math.round(ms));
-            await new Promise(r => setTimeout(r, 300));
-          }
-          win.webContents.executeJavaScript('window.__lag = ' + JSON.stringify(samples));
-        })();
       }
     });
     // 屏幕截图：临时置顶窗口，直接截屏幕上这块区域（应用内截图拍不到别的程序的子窗口）
@@ -1480,7 +1311,6 @@ if (process.env.CCS_SELFTEST) {
         await snap('3-probe.png');
       }
     }
-    if (egoHelper.proc) await egoHelper.call('closeall', [], 2000);
     for (const t of terms.values()) { try { t.proc.kill(); } catch { } }
     terms.clear();
     app.exit(0);
