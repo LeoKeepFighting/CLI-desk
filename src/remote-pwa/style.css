@@ -112,10 +112,18 @@ body {
 }
 
 /* 记录视图（用户定案：手机端只留转录、无终端镜像）：原生滚动、纯本地 */
+.tr-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .tr-host {
   flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
   padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
 }
+/* 「跳转最新」悬浮按钮（翻历史脱离底部时显示，点按吸回底部） */
+.jump-btn {
+  position: absolute; right: 14px; bottom: 14px; z-index: 4;
+  background: #1f6feb; color: #fff; border: none; border-radius: 999px;
+  padding: 8px 16px; font-size: 13px; cursor: pointer; box-shadow: 0 4px 14px #0008;
+}
+.jump-btn:active { background: #388bfd; }
 .tr-msg { margin-bottom: 12px; }
 .tr-role { font-size: 11px; color: #768390; margin-bottom: 2px; }
 .tr-text {
@@ -123,6 +131,7 @@ body {
   background: #131a23; border: 1px solid #1c2733; border-left-width: 3px;
   border-radius: 10px; padding: 8px 10px; font-size: 14px; line-height: 1.55;
 }
+.tr-user .tr-role { text-align: right; } /* 「我」标签挪到右边（用户需求） */
 .tr-user .tr-text { border-left-color: #1f6feb; }
 .tr-assistant .tr-text { border-left-color: #3fb950; }
 .tr-tool .tr-role { color: #586069; }

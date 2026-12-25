@@ -215,13 +215,22 @@
     // 手机端只留记录视图（用户定案：不要终端镜像）：会话转录原生滚动纯本地；
     // 回复仍经输入条走 WS→PTY（两步写入红线不变）。
     const trHost = el('div', { class: 'tr-host' });
+    // 「跳转最新」悬浮按钮（用户需求）：翻历史脱离底部时显示，点按吸回底部
+    const jumpBtn = el('button', { class: 'jump-btn', onclick: () => { trHost.scrollTop = trHost.scrollHeight; } }, '↓ 最新');
+    jumpBtn.style.display = 'none';
+    const updateJump = () => {
+      const far = trHost.scrollHeight - trHost.scrollTop - trHost.clientHeight > 60;
+      jumpBtn.style.display = far ? '' : 'none';
+    };
+    trHost.addEventListener('scroll', updateJump);
+    const trWrap = el('div', { class: 'tr-wrap' }, trHost, jumpBtn);
     app.append(
       el('div', { class: 'topbar' },
         el('button', { class: 'btn', onclick: () => showList() }, '‹ 列表'),
         el('span', { class: 'term' }, termId),
         badge),
       el('div', { class: 'detail-cwd' }, cwd || ''),
-      trHost,
+      trWrap,
       el('div', { class: 'inputbar' }, input, sendBtn));
 
     // ---------- 记录视图：会话转录（GET /api/transcript），原生滚动纯本地、零发终端 ----------
@@ -249,6 +258,7 @@
           el('div', { class: 'tr-text' }, en.text)));
       }
       if (atBottom) trHost.scrollTop = trHost.scrollHeight; // 在底部时跟随新内容
+      updateJump(); // 内容变化后重估按钮显隐（翻历史中不被拽回）
     }
     loadTranscript();
     trTimer = setInterval(loadTranscript, 5000); // 服务端 mtime 缓存，无变化时零成本
