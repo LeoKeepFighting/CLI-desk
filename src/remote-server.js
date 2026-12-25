@@ -4,11 +4,15 @@
 //   ctx = { listSessions, listProjects, createSession, replay, writeInput, hasSession }
 // WS 协议见 Task 5；本文件当前 broadcast/closeSession/kickAll 为 no-op 占位。
 const http = require('node:http');
+const { WebSocketServer, WebSocket } = require('ws');
 
 const MAX_BODY = 64 * 1024;
 
 function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
   let srv = null;
+  const wss = new WebSocketServer({ noServer: true });
+  wss.on('error', e => log('wss error: ' + ((e && e.message) || e)));
+  const subs = new Map(); // termId -> Set<ws>
 
   function send(res, code, obj) {
     try {
@@ -89,6 +93,7 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
   function start() {
     return new Promise((resolve, reject) => {
       const server = http.createServer(handler); // 每次 start 新建：stop 后可再 start
+      server.on('upgrade', onUpgrade);
       srv = server;
       const onErr = e => { if (srv === server) srv = null; reject(e); };
       server.once('error', onErr);
@@ -106,16 +111,98 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
       if (!srv) return resolve();
       const s = srv;
       srv = null;
+      // 先踢 WS 客户端：升级后的 socket 脱离 http server 的连接跟踪，
+      // close/closeAllConnections 都管不到它，close 回调会永远等（实测挂死）
+      for (const ws of [...wss.clients]) { try { ws.terminate(); } catch { } }
       try { s.close(() => resolve()); } catch { resolve(); }
       // fetch 的 keep-alive 连接会让 close 回调迟迟不来：主动清场
       try { if (s.closeAllConnections) s.closeAllConnections(); } catch { }
+      // 兜底：2s 内没关干净也放行（测试/teardown 不因残留句柄挂死）
+      setTimeout(() => resolve(), 2000).unref();
     });
   }
 
-  // Task 5 实装（先占位保证返回对象形状完整）
-  function broadcast() { }
-  function closeSession() { }
-  function kickAll() { }
+  // ---------- WS 层（Task 5） ----------
+  // 协议：升级路径 /ws?termId=<id>&k=<token>。k 不对 → 401；termId 未知 → 404（都在升级前拒）。
+  // 连接后：二进制帧发回放（非空才发）→ 文本帧 {"t":"ready"} → 之后广播实时二进制帧。
+  // 客户端→服务端只认文本 JSON {"t":"input","data":string} → ctx.writeInput；其他一律忽略。
+
+  function subscribe(termId, ws) {
+    if (!subs.has(termId)) subs.set(termId, new Set());
+    subs.get(termId).add(ws);
+  }
+  function unsubscribe(termId, ws) {
+    const set = subs.get(termId);
+    if (!set) return;
+    set.delete(ws);
+    if (!set.size) subs.delete(termId); // 死连接清订阅，防泄漏
+  }
+
+  function refuse(socket, code, text) {
+    try { socket.write(`HTTP/1.1 ${code} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); } catch { }
+    try { socket.destroy(); } catch { }
+  }
+
+  function onUpgrade(req, socket, head) {
+    let u;
+    try { u = new URL(req.url, 'http://localhost'); } catch { return refuse(socket, 400, 'bad request'); }
+    if (u.pathname !== '/ws') return refuse(socket, 404, 'not found');
+    const k = u.searchParams.get('k');
+    if (k !== getToken()) return refuse(socket, 401, 'unauthorized'); // 先 k 后 termId（守卫顺序有测试）
+    const termId = u.searchParams.get('termId') || '';
+    if (!ctx.hasSession(termId)) return refuse(socket, 404, 'unknown session');
+    wss.handleUpgrade(req, socket, head, ws => {
+      subscribe(termId, ws);
+      ws.on('message', (data, isBinary) => {
+        if (isBinary) return;
+        let m;
+        try { m = JSON.parse(String(data)); } catch { return; }
+        if (m && m.t === 'input' && typeof m.data === 'string') {
+          try { ctx.writeInput(termId, m.data); } catch (e) { log('writeInput err: ' + ((e && e.message) || e)); }
+        }
+      });
+      ws.on('close', () => unsubscribe(termId, ws));
+      ws.on('error', () => { });
+      try {
+        const hist = ctx.replay(termId);
+        if (hist) ws.send(Buffer.from(hist, 'utf8'));
+        ws.send(JSON.stringify({ t: 'ready' }));
+      } catch (e) { log('replay err: ' + ((e && e.message) || e)); }
+    });
+  }
+
+  function broadcast(termId, data) {
+    const set = subs.get(termId);
+    if (!set) return;
+    const buf = Buffer.from(String(data), 'utf8');
+    for (const ws of set) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      try { ws.send(buf); } catch { set.delete(ws); }
+    }
+  }
+
+  function closeSession(termId, exitCode) {
+    const set = subs.get(termId);
+    if (!set) return;
+    const frame = JSON.stringify({ t: 'exit', code: exitCode });
+    for (const ws of set) {
+      if (ws.readyState === WebSocket.OPEN) { try { ws.send(frame); } catch { } }
+      try { ws.close(1000); } catch { }
+    }
+    subs.delete(termId);
+  }
+
+  function kickAll(reason) {
+    for (const set of subs.values()) {
+      for (const ws of set) {
+        if (ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ t: 'kicked', reason: String(reason || '') })); } catch { }
+        }
+        try { ws.close(4001); } catch { }
+      }
+    }
+    subs.clear();
+  }
 
   return { start, stop, broadcast, closeSession, kickAll };
 }
