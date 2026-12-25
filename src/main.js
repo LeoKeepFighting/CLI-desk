@@ -1151,8 +1151,8 @@ ipcMain.handle('ql:view-close', (_e, { tabId }) => {
 });
 // 右键「交给 agent」（用户验收③）：用户网页页挂到最近存活任务（control.handoverUserPage）。
 // 成功推 ctl-state → 渲染进程置 inTask+agent 样式；页面遮罩/底条与焦点随 pushQlCtlState 同步。
-ipcMain.handle('ql:tab-handover', (_e, { tabId }) => {
-  const r = ensureQlControl().handoverUserPage(tabId);
+ipcMain.handle('ql:tab-handover', (_e, { tabId, name }) => {
+  const r = ensureQlControl().handoverUserPage(tabId, name); // 无存活任务时按 name 自动建任务（用户验收③反馈）
   if (r.ok) pushQlCtlState(tabId);
   return r;
 });

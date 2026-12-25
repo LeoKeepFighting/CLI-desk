@@ -56,8 +56,9 @@ function createQlControl() {
   }
   // 右键「交给 agent」（用户验收③）：把用户网页页挂到最近存活的 ready/user_control 任务
   // （tasks Map 序=创建序，取最后一个存活）。已是活任务页 → 幂等不翻；所属任务已结束 →
-  // 拒绝（control 不支持跨任务移页）。无存活任务 → 定格文案。
-  function handoverUserPage(tabId) {
+  // 拒绝（control 不支持跨任务移页）。无存活任务且给了 autoName → 自动建任务挂接
+  // （UI 手动挂接场景：termId=null 无终端绑定）；autoName 缺省 → 定格文案拒绝。
+  function handoverUserPage(tabId, autoName) {
     const e = byTab.get(tabId);
     if (e) {
       const t = findTask(e.taskId);
@@ -66,7 +67,10 @@ function createQlControl() {
     }
     let t = null;
     for (const cand of tasks.values()) if (cand.state === 'ready' || cand.state === 'user_control') t = cand;
-    if (!t) return { ok: false, error: '没有进行中的任务，无法交给 agent' };
+    if (!t) {
+      if (!autoName) return { ok: false, error: '没有进行中的任务，无法交给 agent' };
+      t = findTask(createTask(String(autoName), null).taskId);
+    }
     return linkUserPage(tabId, t.id);
   }
 

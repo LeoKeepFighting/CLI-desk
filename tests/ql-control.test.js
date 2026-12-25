@@ -198,3 +198,16 @@ test('handoverUserPage：无存活任务拒绝（定格文案）；已挂接页�
   const r3 = c.handoverUserPage('u2'); // 已是任务页：幂等不翻
   assert.ok(r3.ok && r3.flip === false);
 });
+test('handoverUserPage：无存活任务时按 autoName 自动建任务挂接（termId=null，后续页挂同一任务）', () => {
+  const c = createQlControl();
+  const r = c.handoverUserPage('u1', '必应');
+  assert.ok(r.ok);
+  assert.strictEqual(r.flip, true);
+  const t = c.taskByName('必应');
+  assert.ok(t);
+  assert.strictEqual(t.state, 'ready');
+  assert.strictEqual(t.termId, null); // UI 手动挂接：无终端绑定
+  const r2 = c.handoverUserPage('u2', '别的页');
+  assert.ok(r2.ok && r2.flip === true);
+  assert.strictEqual(c.ctlStatus('u2').taskId, t.id); // 第二页挂到同一自动任务
+});

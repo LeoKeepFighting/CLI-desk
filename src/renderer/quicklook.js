@@ -8,7 +8,7 @@
 // 收起速览窗不会关掉标签；× 关普通标签、收起任务页（进后台角标）；标签右键菜单：「关闭」=真销毁、「交给 agent」=挂到存活任务。
 // ==========================================================================
 
-const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false };
+const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false, ctxOpen: false };
 let qlOpening = 0; // 正在等待 ego 开窗的标签数：认领自动激活要避开这段时间，否则会把刚开的标签顶掉藏起来
 const qlDiag = m => api.qlDiag(m); // 诊断日志（E:\Workstation\99-temp\ql-diag.log）
 const QL_MAX_WEB = 8;
@@ -465,11 +465,16 @@ function qlCtxMenuShow(it, x, y) {
       if (act === 'handover') qlCtxHandover(it0); else qlCtxDestroy(it0);
     };
   });
+  ql.ctxOpen = true; qlBgCover(); // 网页 view 是原生 child window 永远盖 DOM：开菜单期间先藏活动覆盖窗（同后台浮层）
 }
-function qlCtxMenuHide() { qlCtxItem = null; const m = document.querySelector('#ql-ctx-menu'); if (m) m.style.display = 'none'; }
+function qlCtxMenuHide() {
+  qlCtxItem = null;
+  const m = document.querySelector('#ql-ctx-menu'); if (m) m.style.display = 'none';
+  if (ql.ctxOpen) { ql.ctxOpen = false; qlBgCover(); }
+}
 async function qlCtxHandover(it) {
   if (!it) return;
-  const r = await api.qlTabHandover({ tabId: it.id });
+  const r = await api.qlTabHandover({ tabId: it.id, name: qlTitle(it) || '手动挂接' }); // 无存活任务 → main 自动建任务（名字=页面标题）
   if (!r || r.ok !== true) toast((r && r.error) || '交给 agent 失败');
   // 成功：main 推 ctl-state（taskName+show:true）→ 本标签置 inTask+agent 样式，页面遮罩/底条随之出现
 }
@@ -502,14 +507,14 @@ panel.onCloseAnim = () => {
   if (!r) return null;
   return { action: 'close', tabId: it.id, from: r, to: { x: innerWidth, y: r.y, width: r.width, height: r.height } };
 };
-panel.onClosed = () => { ql.bgOpen = false; for (const x of ql.items) { if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false }); else if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); } syncToggle(); };
+panel.onClosed = () => { ql.bgOpen = false; qlCtxMenuHide(); for (const x of ql.items) { if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false }); else if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); } syncToggle(); };
 // 后台浮层在标签栏正下方 = 网页覆盖窗的区域：view / 原生窗口都永远盖在 DOM 上面，浮层开着时
 // 先把活动覆盖窗藏起来（和模态框的 covered 逻辑同款），否则浮层"开了也看不见"
 let qlBgCovered = null;
 function qlBgCover() {
   const it = qlActive();
   const key = it && (isWebTab(it) ? 'v:' + it.id : isNative(it) && it.hwnd ? 'h:' + it.hwnd : null);
-  if (ql.bgOpen && key) {
+  if ((ql.bgOpen || ql.ctxOpen) && key) { // 后台浮层与右键菜单共用遮盖机制（菜单也被网页 view 盖 → 验收反馈②）
     if (qlBgCovered !== key) {
       if (isWebTab(it)) api.qlViewShow({ tabId: it.id, visible: false });
       else api.qlShow(it.hwnd, false);
