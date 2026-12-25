@@ -984,9 +984,18 @@ app.on('will-quit', () => { if (egoHelper.proc) try { egoHelper.proc.kill(); } c
 
 // ---------- 速览窗内嵌 view（WebContentsView）----------
 const { createQlViews } = require('./ql-views');
-const { slotToViewBounds, easeSwift, interpolateRect } = require('./ql-geometry');
+const { slotToViewBounds } = require('./ql-geometry');
+const { createAnimDriver } = require('./ql-anim');
 let qlViews = null;
-let qlAnimTimer = null;
+let qlAnimDriver = null;
+function ensureQlAnimDriver() {
+  if (!qlAnimDriver) {
+    const q = ensureQlViews();
+    if (!q) return null;
+    qlAnimDriver = createAnimDriver({ setBounds: (tabId, rect) => q.setBounds(tabId, rect) });
+  }
+  return qlAnimDriver;
+}
 function ensureQlViews() {
   if (!qlViews && win) qlViews = createQlViews({ win, emit: ev => { try { win.webContents.send('ql:event', ev); } catch { } } });
   return qlViews;
@@ -1005,23 +1014,19 @@ ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); 
 // 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程按帧插值（open 220ms / close 300ms），
 // 与 CSS panel-in/panel-out 同一条 cubic-bezier（ql-geometry.easeSwift）；新请求即取消旧插值。
 ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
+  // 切标签 / 拖宽开始：停掉旧插值，防止它用旧 rect 覆盖刚同步的正确 bounds（审查 #1）
+  if (action === 'cancel') { if (qlAnimDriver) qlAnimDriver.stop(); return; }
   const q = ensureQlViews();
   if (!q || !tabId || !from || !to) return;
   const okRect = r => [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width >= 0 && r.height >= 0;
   if (!okRect(from) || !okRect(to)) return;
-  if (qlAnimTimer) { clearInterval(qlAnimTimer); qlAnimTimer = null; }
   const size = win.getContentSize();
   const a = slotToViewBounds(from, size); // from 侧 clamp 防越界（Review Focus 2）
   const b = to; // to 允许越出窗口（关闭时网页滑出右缘退场；子 view 会被窗口裁剪，不会重排）
   q.setBounds(tabId, a); // 起跑位与 CSS 动画起点一致
   qlDiag('[view-anim] ' + action + ' tab=' + tabId);
-  const t0 = Date.now();
-  const D = action === 'close' ? 300 : 220; // 关闭滑出放慢一点（用户验收反馈）；开启保持 220 与 panel-in 同步
-  qlAnimTimer = setInterval(() => {
-    const t = Math.min(1, (Date.now() - t0) / D);
-    q.setBounds(tabId, interpolateRect(a, b, easeSwift(t)));
-    if (t >= 1) { clearInterval(qlAnimTimer); qlAnimTimer = null; }
-  }, 16);
+  const drv = ensureQlAnimDriver();
+  if (drv) drv.run(tabId, a, b, action === 'close' ? 300 : 220); // 关闭滑出放慢一点（验收反馈）；开启保持 220 与 panel-in 同步
 });
 
 // ---------- agent 窗口自动认领 ----------

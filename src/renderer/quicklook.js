@@ -40,6 +40,7 @@ function qlRenderTabs() {
 
 function qlActivate(it) {
   qlDiag('[activate] ' + (it && (it.hwnd || it.id)) + ' agent=' + !!(it && it.agent) + ' title=' + (it && qlTitle(it)));
+  api.qlViewAnim({ action: 'cancel' }); // 切标签/重激活即停旧插值，防止动画覆盖新 bounds（审查 #1）
   for (const x of ql.items) {
     if (x === it) continue;
     if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false });
@@ -210,8 +211,11 @@ function qlShowView(it) {
   qlObserveSlot();
   if (!ql.covered) {
     const r = wasOpen ? null : qlSlotRect();
-    if (r) api.qlViewAnim({ action: 'open', tabId: it.id, from: { x: r.x + 14, y: r.y, width: r.width, height: r.height }, to: r });
-    else qlPlace();
+    if (r) {
+      api.qlViewAnim({ action: 'open', tabId: it.id, from: { x: r.x + 14, y: r.y, width: r.width, height: r.height }, to: r });
+      // 双保险：动画结束（220ms）后按当前槽位再同步一次，动画期间的任何覆盖都被纠正（审查 #1）
+      setTimeout(() => { const cur = qlActive(); if (cur && cur.id === it.id && panel.open) qlSyncBounds(cur); }, 260);
+    } else qlPlace();
     api.qlViewShow({ tabId: it.id, visible: true });
   }
 }
@@ -322,6 +326,10 @@ window.addEventListener('mouseup', () => {
     if (r) qlDiag('[bounds-force] rect=' + JSON.stringify(r));
   }
 });
+// 拖宽开始：停旧插值（审查 #1）；窗口大小变化：强制重同步——窗口变宽时槽位只有 x 移动、
+// 尺寸不变，ResizeObserver 不触发（审查 #2）
+document.querySelector('#panel-resizer')?.addEventListener('mousedown', () => api.qlViewAnim({ action: 'cancel' }));
+window.addEventListener('resize', () => { const it = qlActive(); if (it && isWebTab(it) && panel.open) qlPlace(); });
 
 // ---------------- 开始页：浏览器 / 最近文件 / 粘贴路径 / 工作空间 ----------------
 function qlNewStart() {
