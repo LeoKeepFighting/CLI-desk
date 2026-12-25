@@ -976,19 +976,6 @@ function qlDiag(msg) {
 }
 ipcMain.on('ql:diag', (_e, msg) => qlDiag('[R] ' + msg));
 ipcMain.handle('ql:status', () => ({ supported: process.platform === 'win32', installed: !!egoExe() }));
-ipcMain.handle('ql:openWeb', async (_e, url) => {
-  if (process.platform !== 'win32') return { ok: false, reason: 'unsupported' };
-  const exe = egoExe();
-  if (!exe) return { ok: false, reason: 'not-installed' };
-  url = String(url || '');
-  if (!/^https?:\/\//i.test(url)) return { ok: false, reason: 'bad-url' };
-  const r = await egoHelper.call('open', [exe, '--app="' + url.replace(/"/g, '%22') + '"'], 20000);
-  if (!r.ok || !r.data) { qlDiag('[openWeb] ' + url + ' -> launch-failed ' + (r.error || '')); return { ok: false, reason: 'launch-failed', error: r.error }; }
-  const a = await egoHelper.call('attach', [r.data.hwnd, hostHwnd()]);
-  if (!a.ok) { qlDiag('[openWeb] ' + url + ' -> attach-failed ' + (a.error || '')); return { ok: false, reason: 'error', error: a.error }; }
-  qlDiag('[openWeb] ' + url + ' -> hwnd=' + r.data.hwnd + ' title=' + cleanTitle(r.data.title));
-  return { ok: true, hwnd: r.data.hwnd, title: cleanTitle(r.data.title) };
-});
 ipcMain.on('ql:anchor', (_e, hwnd, rc) => { qlDiag('[anchor] ' + hwnd + ' w=' + rc.width + ' top=' + rc.top); egoHelper.call('anchor', [hwnd, physical(rc.right), physical(rc.top), physical(rc.bottom), physical(rc.width)]); });
 ipcMain.on('ql:show', (_e, hwnd, visible) => { qlDiag('[show] ' + hwnd + ' -> ' + visible); egoHelper.call('show', [hwnd, visible ? 1 : 0]); });
 ipcMain.on('ql:nav', (_e, hwnd, n) => { egoHelper.call('appcmd', [hwnd, n]); });

@@ -3,7 +3,7 @@
           openImagePreview, openMarkdownPreview, openCodePreview, openPdfPreview */
 // ==========================================================================
 // 速览窗：右侧面板顶部的一排标签，网页和文件都在这里看。
-//  - 网页：主进程用 ego 的 --app 模式开一个专用窗口，嵌进面板（只支持 Windows）
+//  - 网页：用户标签 = 主进程 WebContentsView 内嵌渲染；agent 标签 = ego 窗口 attach（本期保留，计划③拆除）
 //  - 文件：图片 / Markdown / 代码 / PDF，用现有的预览渲染
 // 收起速览窗不会关掉标签；单个标签的 × 才是关闭。
 // ==========================================================================
@@ -17,7 +17,8 @@ const QL_HOME = 'https://www.bing.com/';
 
 const qlActive = () => ql.items.find(i => i.id === ql.activeId) || null;
 const hostOf = url => { try { return new URL(url).host; } catch { return url; } };
-const isNative = it => it.kind === 'web'; // 由嵌入的原生窗口显示
+const isWebTab = it => !!(it && it.view); // 用户网页标签：WebContentsView 内嵌（无 hwnd）
+const isNative = it => it.kind === 'web' && !it.view; // agent/ego 标签：由 attach 的原生窗口显示
 const qlTitle = it => it.kind === 'web' ? (it.title || hostOf(it.url)) : it.kind === 'start' ? '开始' : baseNameOf(it.r.path);
 const qlIcon = it => it.kind === 'web' ? (it.agent ? 'bot' : 'globe') : it.kind === 'start' ? 'search' : (KIND_ICON[it.r.kind] || 'fileText');
 const webSupported = () => state.platform === 'win32';
@@ -38,10 +39,15 @@ function qlRenderTabs() {
 }
 
 function qlActivate(it) {
-  qlDiag('[activate] ' + (it && it.hwnd) + ' agent=' + !!(it && it.agent) + ' title=' + (it && qlTitle(it)));
-  for (const x of ql.items) if (isNative(x) && x.hwnd && x !== it) api.qlShow(x.hwnd, false);
+  qlDiag('[activate] ' + (it && (it.hwnd || it.id)) + ' agent=' + !!(it && it.agent) + ' title=' + (it && qlTitle(it)));
+  for (const x of ql.items) {
+    if (x === it) continue;
+    if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false });
+    else if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false);
+  }
   ql.activeId = it.id;
-  if (isNative(it)) qlShowNative(it);
+  if (isWebTab(it)) qlShowView(it);
+  else if (isNative(it)) qlShowNative(it);
   else if (it.kind === 'start') qlShowStart(it);
   else if (it.r.kind === 'image') openImagePreview(it.tab, it.r, it.text, it.row);
   else if (it.r.kind === 'markdown') openMarkdownPreview(it.r);
@@ -55,7 +61,8 @@ function qlCloseItem(it) {
   const idx = ql.items.indexOf(it);
   if (idx < 0) return;
   ql.items.splice(idx, 1);
-  if (it.kind === 'web' && it.hwnd) {
+  if (isWebTab(it)) api.qlViewClose({ tabId: it.id }); // 用户网页标签：直接销毁 view
+  else if (it.kind === 'web' && it.hwnd) {
     if (it.agent) qlToBackground(it); // agent 标签：只隐藏窗口、进后台列表，不杀任务
     else api.qlClose(it.hwnd);
   }
@@ -150,11 +157,11 @@ async function qlOpenPath(p) {
 const looksLikePath = v => /^[A-Za-z]:[\\/]/.test(v) || /^\\\\/.test(v) || (/[\\/]/.test(v) && /\.[A-Za-z0-9]{1,6}$/.test(v) && !/\s/.test(v) && !/^https?:/i.test(v));
 
 // ---------------- 网页 ----------------
-async function qlOpenWeb(url) {
+function qlOpenWeb(url) {
   if (!webSupported()) { api.openExternal(url); return; }
-  const same = ql.items.find(i => i.kind === 'web' && i.url === url && (i.hwnd || i.loading));
+  const same = ql.items.find(i => isWebTab(i) && i.url === url && !i.error);
   if (same) { qlActivate(same); return; }
-  const it = { id: 'q' + (++ql.seq), kind: 'web', url, title: hostOf(url), hwnd: null, loading: true };
+  const it = { id: 'q' + (++ql.seq), kind: 'web', view: true, url, title: hostOf(url), agent: false, loading: true };
   const act = qlActive();
   if (act && act.kind === 'start' && panel.open) ql.items.splice(ql.items.indexOf(act), 1, it); // 开始页直接变成这个网页
   else ql.items.push(it);
@@ -163,18 +170,8 @@ async function qlOpenWeb(url) {
   if (webs.length > QL_MAX_WEB) qlCloseItem(webs.find(i => !i.agent) || webs[0]);
   qlRememberUrl(url);
   qlActivate(it);
-  qlOpening++;
-  qlDiag('[openWeb-start] ' + url);
-  const r = await api.qlOpenWeb(url);
-  qlOpening--;
-  qlDiag('[openWeb-done] ok=' + r.ok + ' hwnd=' + r.hwnd + ' activeId=' + ql.activeId + ' item=' + it.id);
-  if (!ql.items.includes(it)) { if (r.ok) api.qlClose(r.hwnd); return; } // 等待期间标签被关了
-  it.loading = false;
-  if (r.ok) { it.hwnd = r.hwnd; if (r.title) it.title = r.title; }
-  else it.error = { 'not-installed': '没找到 ego lite（项目内 ego-lite 目录或系统默认安装位置）', 'launch-failed': '等了 15 秒没看到 ego 的新窗口', 'bad-url': '这不是网页地址' }[r.reason] || ('打开失败：' + (r.error || ''));
-  if (ql.activeId === it.id && panel.open) qlShowNative(it);
-  else if (it.hwnd) api.qlShow(it.hwnd, false);
-  qlRenderTabs();
+  qlDiag('[openWeb-view] ' + url);
+  api.qlViewOpen({ tabId: it.id, url }); // 加载结果经 view-loaded/view-failed 事件回来；等待期间被关则事件处理里补 qlViewClose
 }
 function qlRememberUrl(url) {
   const list = [url, ...(state.config.qlRecent || []).filter(u => u !== url)].slice(0, 5);
@@ -183,6 +180,41 @@ function qlRememberUrl(url) {
 }
 
 // ---------------- 网页的面板 ----------------
+// 用户网页标签：外壳同 ego 版；内容区只是 .web-slot 占位，真正的画面是浮在 DOM 之上的 WebContentsView
+function qlShowView(it) {
+  const ui = openPanel(it.kind, {
+    onResize: qlPlace,
+    onClose: () => { api.qlViewShow({ tabId: it.id, visible: false }); },
+  });
+  qlSyncPanelHead(it, ui);
+  ui.actions.innerHTML = `
+      <button class="pv-btn" data-w="back" title="后退">${icon('back', 16, 2)}</button>
+      <button class="pv-btn" data-w="forward" title="前进">${icon('chevron', 16, 2)}</button>
+      <button class="pv-btn" data-w="reload" title="刷新">${icon('refresh', 15)}</button>
+      <span class="pv-sep"></span>
+      <button class="pv-btn" data-w="copy" title="复制链接">${icon('copy', 15)}</button>`;
+  ui.actions.onclick = e => {
+    const b = e.target.closest('[data-w]');
+    if (!b) return;
+    const act = b.dataset.w;
+    if (act === 'copy') { api.writeClipboard(it.url); toast('已复制链接'); return; }
+    if (act === 'back') api.qlViewNav({ tabId: it.id, n: 1 });
+    else if (act === 'forward') api.qlViewNav({ tabId: it.id, n: 2 });
+    else if (act === 'reload') api.qlViewNav({ tabId: it.id, n: 3 });
+  };
+  ui.toolbar.innerHTML = '';
+  const msg = it.loading ? `<div class="pv-miss"><span class="spin"></span>&nbsp; 正在内嵌打开…</div>`
+    : it.error ? `<div class="pv-miss">${esc(it.error)}</div>` : '';
+  ui.body.innerHTML = `<div class="web-slot">${msg}</div>`;
+  qlObserveSlot();
+  if (!ql.covered) { qlPlace(); api.qlViewShow({ tabId: it.id, visible: true }); }
+}
+function qlSyncPanelHead(it, ui) {
+  const n = (ui && ui.name) || document.querySelector('#side-panel .pv-name');
+  const m = (ui && ui.meta) || document.querySelector('#side-panel .pv-meta');
+  if (n) { n.textContent = qlTitle(it); n.title = it.url; }
+  if (m) m.textContent = hostOf(it.url);
+}
 function qlShowNative(it) {
   qlDiag('[show-native] ' + it.hwnd + ' covered=' + ql.covered + ' active=' + (ql.activeId === it.id));
   const ui = openPanel(it.kind, {
@@ -217,14 +249,32 @@ function qlShowNative(it) {
   if (it.hwnd && !ql.covered) { qlPlace(); api.qlShow(it.hwnd, true); }
 }
 
-// 把当前原生窗口摆到面板内容区：告诉助手离窗口右 / 上 / 下边的距离和宽度，之后窗口变化由助手自己跟
+// 把当前网页内容区矩形同步给主进程：view 标签送槽位 rect，ego 标签送离边距离（之后各自通道自己跟）
 function qlPlace() {
   const it = qlActive();
-  if (!it || !isNative(it) || !it.hwnd || !panel.open) return;
+  if (!it || !panel.open) return;
+  if (isWebTab(it)) { qlSyncBounds(it); return; }
+  if (!isNative(it) || !it.hwnd) return;
   const slot = document.querySelector('#side-panel .web-slot');
   if (!slot) return;
   const r = slot.getBoundingClientRect();
   api.qlAnchor(it.hwnd, { right: innerWidth - r.right, top: r.top, bottom: innerHeight - r.bottom, width: r.width });
+}
+// 活动 view 标签的 bounds = 当前槽位 rect；0 尺寸（面板收起/未布局）不发，view 保持原 bounds
+function qlSyncBounds(it) {
+  const slot = document.querySelector('#side-panel .web-slot');
+  if (!slot) return;
+  const r = slot.getBoundingClientRect();
+  if (!r.width || !r.height) return;
+  api.qlViewBounds({ tabId: it.id, rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
+}
+let qlSlotRO = null;
+function qlObserveSlot() {
+  const slot = document.querySelector('#side-panel .web-slot');
+  if (!slot) return;
+  if (qlSlotRO) { try { qlSlotRO.disconnect(); } catch { } }
+  qlSlotRO = new ResizeObserver(() => { const it = qlActive(); if (it && isWebTab(it)) qlSyncBounds(it); });
+  qlSlotRO.observe(slot);
 }
 
 // ---------------- 开始页：浏览器 / 最近文件 / 粘贴路径 / 工作空间 ----------------
@@ -298,17 +348,26 @@ document.querySelector('#side-panel').addEventListener('auxclick', e => {
 const syncToggle = () => $('#btn-ego').classList.toggle('on', panel.open);
 panel.onOpened = () => { qlRenderTabs(); requestAnimationFrame(syncToggle); };
 panel.onNew = qlNewStart;
-panel.onClosed = () => { ql.bgOpen = false; for (const x of ql.items) if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); syncToggle(); };
-// 后台浮层在标签栏正下方 = 网页覆盖窗的区域：原生窗口永远盖在 DOM 上面，浮层开着时
+panel.onClosed = () => { ql.bgOpen = false; for (const x of ql.items) { if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false }); else if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); } syncToggle(); };
+// 后台浮层在标签栏正下方 = 网页覆盖窗的区域：view / 原生窗口都永远盖在 DOM 上面，浮层开着时
 // 先把活动覆盖窗藏起来（和模态框的 covered 逻辑同款），否则浮层"开了也看不见"
 let qlBgCovered = null;
 function qlBgCover() {
   const it = qlActive();
-  if (ql.bgOpen && it && isNative(it) && it.hwnd) {
-    if (qlBgCovered !== String(it.hwnd)) { api.qlShow(it.hwnd, false); qlBgCovered = String(it.hwnd); }
+  const key = it && (isWebTab(it) ? 'v:' + it.id : isNative(it) && it.hwnd ? 'h:' + it.hwnd : null);
+  if (ql.bgOpen && key) {
+    if (qlBgCovered !== key) {
+      if (isWebTab(it)) api.qlViewShow({ tabId: it.id, visible: false });
+      else api.qlShow(it.hwnd, false);
+      qlBgCovered = key;
+    }
   } else if (qlBgCovered) {
     const h = qlBgCovered; qlBgCovered = null;
-    if (panel.open && !ql.covered && it && String(it.hwnd) === h) { qlPlace(); api.qlShow(it.hwnd, true); }
+    if (panel.open && !ql.covered && it && key === h) {
+      qlPlace();
+      if (isWebTab(it)) api.qlViewShow({ tabId: it.id, visible: true });
+      else api.qlShow(it.hwnd, true);
+    }
   }
 }
 // 点浮层和角标以外的地方：收起后台窗口浮层
@@ -319,7 +378,32 @@ document.addEventListener('click', e => {
 }, true);
 
 api.onQlEvent(ev => {
-  if (ev.type === 'title') {
+  if (ev.type === 'view-loaded') {
+    const it = ql.items.find(i => i.id === ev.tabId);
+    if (!it) { api.qlViewClose({ tabId: ev.tabId }); return; } // 等待期间标签被关了：补关 view
+    const hadError = !!it.error;
+    it.loading = false; it.url = ev.url || it.url; if (ev.title) it.title = ev.title; it.error = null;
+    qlRenderTabs();
+    if (ql.activeId === it.id && panel.open) { if (hadError) qlShowView(it); else qlSyncPanelHead(it); }
+  } else if (ev.type === 'view-failed') {
+    const it = ql.items.find(i => i.id === ev.tabId);
+    if (!it) return;
+    it.loading = false; it.error = '页面加载失败：' + hostOf(ev.url || it.url);
+    qlRenderTabs();
+    if (ql.activeId === it.id && panel.open) qlShowView(it);
+  } else if (ev.type === 'view-nav') {
+    const it = ql.items.find(i => i.id === ev.tabId);
+    if (!it) return;
+    it.url = ev.url;
+    qlRenderTabs();
+    if (ql.activeId === it.id && panel.open) qlSyncPanelHead(it);
+  } else if (ev.type === 'view-gone') {
+    const it = ql.items.find(i => i.id === ev.tabId);
+    if (!it) return;
+    it.error = '页面进程崩溃了，关掉这个标签再重新打开';
+    qlRenderTabs();
+    if (ql.activeId === it.id && panel.open) qlShowView(it);
+  } else if (ev.type === 'title') {
     const it = ql.items.find(i => i.hwnd === ev.hwnd);
     if (it && ev.title) {
       it.title = String(ev.title).replace(/\s*-\s*ego$/, '');
@@ -377,7 +461,10 @@ for (const sel of ['#ctx-menu', '#modal-mask']) {
     if (covered === ql.covered) return;
     ql.covered = covered;
     const it = qlActive();
-    if (it && isNative(it) && it.hwnd && panel.open) { if (!covered) qlPlace(); api.qlShow(it.hwnd, !covered); }
+    if (it && panel.open) {
+      if (isWebTab(it)) { if (covered) api.qlViewShow({ tabId: it.id, visible: false }); else { qlPlace(); api.qlViewShow({ tabId: it.id, visible: true }); } }
+      else if (isNative(it) && it.hwnd) { if (!covered) qlPlace(); api.qlShow(it.hwnd, !covered); }
+    }
   }).observe($(sel), { attributes: true, attributeFilter: ['class'] });
 }
 
