@@ -51,16 +51,14 @@ test('/app.js /style.css /manifest.webmanifest → 200 且 content-type 正确',
   }
 }));
 
-test('vendor 三资产 200（xterm.js / xterm.css / addon-fit.js）', () => withServer(async url => {
+test('vendor 三资产 404（手机端不再渲染终端镜像，xterm 静态路由已拆；桌面 renderer 直连 node_modules 与此无关）', () => withServer(async url => {
   for (const p of ['vendor/xterm/xterm.js', 'vendor/xterm/xterm.css', 'vendor/xterm/addon-fit.js']) {
-    const res = await fetch(url + p);
-    assert.equal(res.status, 200, p);
-    assert.ok((await res.text()).length > 0, p);
+    assert.equal((await fetch(url + p)).status, 404, p);
   }
 }));
 
 test('静态资产带 Cache-Control: no-store（手机侧永远拿最新，验收迭代期防旧缓存误判）', () => withServer(async url => {
-  for (const p of ['', 'app.js', 'style.css', 'vendor/xterm/xterm.css']) {
+  for (const p of ['', 'app.js', 'style.css', 'manifest.webmanifest']) {
     const res = await fetch(url + p);
     assert.equal(res.headers.get('cache-control'), 'no-store', p || '/');
   }

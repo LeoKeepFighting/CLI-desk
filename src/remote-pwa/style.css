@@ -87,8 +87,6 @@ body {
 .detail-cwd { padding: 6px 14px; color: #768390; font-size: 12px; flex: none;
   font-family: ui-monospace, Menlo, Consolas, monospace;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.term-host { flex: 1; min-height: 0; padding: 0 4px; overflow: auto hidden; touch-action: none; -webkit-touch-callout: none; }
-.term-host .xterm { height: 100%; }
 .inputbar {
   display: flex; gap: 8px; flex: none;
   padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
@@ -113,13 +111,7 @@ body {
   max-width: 90vw; box-shadow: 0 4px 14px #0008;
 }
 
-/* 记录视图（独立滚动需求）：终端/记录切换 + 会话转录（原生滚动、纯本地） */
-.seg { display: flex; gap: 6px; padding: 8px 14px 0; flex: none; }
-.seg-btn {
-  flex: 1; background: #131a23; color: #9aa7b4; border: 1px solid #1c2733;
-  border-radius: 8px; padding: 7px 0; font-size: 14px; cursor: pointer;
-}
-.seg-btn.on { background: #14263e; border-color: #1f6feb; color: #79c0ff; font-weight: 600; }
+/* 记录视图（用户定案：手机端只留转录、无终端镜像）：原生滚动、纯本地 */
 .tr-host {
   flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
   padding: 10px 12px calc(12px + env(safe-area-inset-bottom));

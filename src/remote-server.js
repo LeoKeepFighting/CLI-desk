@@ -11,15 +11,12 @@ const { WebSocketServer, WebSocket } = require('ws');
 const MAX_BODY = 64 * 1024;
 // 静态直出（Task 6）：固定映射表，路径全是常量，天然免穿越；不需要 token。
 const PWA_DIR = path.join(__dirname, 'remote-pwa');
-const NM_DIR = path.join(__dirname, '..', 'node_modules');
+// vendor 三路由已拆（手机端只留记录视图、不要终端镜像）；@xterm npm 包仍被桌面 renderer 直连使用
 const STATIC = new Map([
   ['/', { file: path.join(PWA_DIR, 'index.html'), type: 'text/html; charset=utf-8' }],
   ['/app.js', { file: path.join(PWA_DIR, 'app.js'), type: 'text/javascript; charset=utf-8' }],
   ['/style.css', { file: path.join(PWA_DIR, 'style.css'), type: 'text/css; charset=utf-8' }],
   ['/manifest.webmanifest', { file: path.join(PWA_DIR, 'manifest.webmanifest'), type: 'application/manifest+json; charset=utf-8' }],
-  ['/vendor/xterm/xterm.js', { file: path.join(NM_DIR, '@xterm/xterm/lib/xterm.js'), type: 'text/javascript; charset=utf-8' }],
-  ['/vendor/xterm/xterm.css', { file: path.join(NM_DIR, '@xterm/xterm/css/xterm.css'), type: 'text/css; charset=utf-8' }],
-  ['/vendor/xterm/addon-fit.js', { file: path.join(NM_DIR, '@xterm/addon-fit/lib/addon-fit.js'), type: 'text/javascript; charset=utf-8' }],
 ]);
 
 function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
@@ -176,10 +173,9 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
 
   // ---------- WS 层（Task 5） ----------
   // 协议：升级路径 /ws?termId=<id>&k=<token>。k 不对 → 401；termId 未知 → 404（都在升级前拒）。
-  // 连接后：文本帧 {"t":"size","cols","rows"}（ctx.getSessionSize 有值才发；必须早于回放——
-  // 手机要先按会话真实尺寸摆好终端再收流，否则桌面宽度的流在窄视口里错位，验收#5）→
-  // 二进制帧发回放（非空才发）→ 文本帧 {"t":"ready"} → 之后广播实时二进制帧。
-  // 会话尺寸变化（桌面窗口缩放）时经 broadcastSize 发同款 size 帧。
+  // 连接后：二进制帧发回放（非空才发）→ 文本帧 {"t":"ready"} → 之后广播实时二进制帧。
+  // 手机端只留记录视图（不要终端镜像）：二进制帧只当「有新输出」信号用（节流刷转录），
+  // size 帧链路已整体拆除（无消费者）。
   // 客户端→服务端只认文本 JSON {"t":"input","data":string} → ctx.writeInput；其他一律忽略。
   // 没有 scroll 消息（独立滚动需求）：历史阅读走「记录」视图（GET /api/transcript，手机纯本地滚动）。
 
@@ -222,9 +218,6 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
       ws.on('close', () => unsubscribe(termId, ws));
       ws.on('error', () => { });
       try {
-        let sz = null;
-        try { if (ctx.getSessionSize) sz = ctx.getSessionSize(termId); } catch (e) { log('getSessionSize err: ' + ((e && e.message) || e)); }
-        if (sz && sz.cols > 0 && sz.rows > 0) ws.send(JSON.stringify({ t: 'size', cols: sz.cols, rows: sz.rows }));
         const hist = ctx.replay(termId);
         if (hist) ws.send(Buffer.from(hist, 'utf8'));
         ws.send(JSON.stringify({ t: 'ready' }));
@@ -239,17 +232,6 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
     for (const ws of set) {
       if (ws.readyState !== WebSocket.OPEN) continue;
       try { ws.send(buf); } catch { set.delete(ws); }
-    }
-  }
-
-  // 会话尺寸变化（桌面窗口缩放）→ 通知订阅者重摆终端字号（验收#5）
-  function broadcastSize(termId, cols, rows) {
-    const set = subs.get(termId);
-    if (!set) return;
-    const frame = JSON.stringify({ t: 'size', cols, rows });
-    for (const ws of set) {
-      if (ws.readyState !== WebSocket.OPEN) continue;
-      try { ws.send(frame); } catch { }
     }
   }
 
@@ -276,7 +258,7 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
     subs.clear();
   }
 
-  return { start, stop, broadcast, broadcastSize, closeSession, kickAll };
+  return { start, stop, broadcast, closeSession, kickAll };
 }
 
 module.exports = { createRemoteServer };

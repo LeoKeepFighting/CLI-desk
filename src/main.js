@@ -268,8 +268,8 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue, sessionId = 
     env: { ...childEnv(), CLI_DESK_TERM_ID: termId },
     useConpty: true,
   });
-  // sessionId/size：手机远程用（验收#4 会话对账、#5 按真实尺寸缩放）；size 与 pty.spawn 的默认值一致
-  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0, cwd: dir, ring: createRing(), wq: createSerial(), sessionId, size: { cols: cols || 120, rows: rows || 30 } };
+  // sessionId：手机远程会话对账用（验收#4）
+  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0, cwd: dir, ring: createRing(), wq: createSerial(), sessionId };
   terms.set(termId, t);
   // cwd 回退警告也要进 ring/广播：手机建会话撞上过期路径时，手机侧能看到"已回退主目录"，
   // 否则手机只看到 Claude 在 home 里跑、毫无线索（评审 Important #1）
@@ -394,8 +394,6 @@ ipcMain.on('pty:resize', (_e, termId, cols, rows) => {
   if (t && cols > 0 && rows > 0) {
     try {
       t.proc.resize(cols, rows);
-      t.size = { cols, rows };
-      if (remoteServer) remoteServer.broadcastSize(termId, cols, rows); // 手机侧同步重缩字号（验收#5）
     } catch { }
   }
 });
@@ -475,11 +473,6 @@ function buildRemoteCtx() {
       const termId = allocTermId(terms.keys());
       spawnClaude({ termId, cwd: s.cwd, args: ['--resume', sessionId], cols: 80, rows: 24, sessionId });
       return { termId };
-    },
-    getSessionSize: termId => {
-      // 会话 PTY 的真实尺寸（验收#5）：手机按它缩放字号完整显示，避免桌面宽度的流在窄视口错位
-      const t = terms.get(termId);
-      return t && t.size && t.size.cols > 0 && t.size.rows > 0 ? { cols: t.size.cols, rows: t.size.rows } : null;
     },
     replay: termId => (terms.get(termId) && terms.get(termId).ring.replay()) || '',
     writeInput: (termId, data) => {

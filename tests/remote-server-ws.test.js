@@ -66,50 +66,7 @@ function openRejected(base, q) {
 }
 
 
-// ---------- 尺寸帧（验收#5：一个 PTY 只有一个尺寸，手机按会话真实列数缩放字号完整显示） ----------
-
-test('WS 连接：ctx 提供 getSessionSize → size 帧先于回放', () => withServer(fakeCtx({ getSessionSize: () => ({ cols: 120, rows: 30 }) }), async url => {
-  const { ws, msgs } = await openOk(wsBase(url), 'termId=r1&k=tok');
-  await waitMsgs(msgs, 3);
-  assert.equal(msgs[0].bin, false);
-  assert.deepEqual(JSON.parse(msgs[0].data), { t: 'size', cols: 120, rows: 30 });
-  assert.equal(msgs[1].bin, true);
-  assert.equal(msgs[1].data, 'HISTORY');
-  assert.equal(JSON.parse(msgs[2].data).t, 'ready');
-  ws.close();
-}));
-
-test('WS 连接：ctx 无 getSessionSize → 无 size 帧（兼容旧行为）', () => withServer(fakeCtx(), async url => {
-  const { ws, msgs } = await openOk(wsBase(url), 'termId=r1&k=tok');
-  await waitMsgs(msgs, 2);
-  assert.equal(msgs[0].bin, true);
-  assert.equal(msgs[0].data, 'HISTORY');
-  assert.equal(JSON.parse(msgs[1].data).t, 'ready');
-  ws.close();
-}));
-
-test('WS 连接：getSessionSize 返回 null → 无 size 帧', () => withServer(fakeCtx({ getSessionSize: () => null }), async url => {
-  const { ws, msgs } = await openOk(wsBase(url), 'termId=r1&k=tok');
-  await waitMsgs(msgs, 2);
-  assert.equal(msgs[0].bin, true);
-  ws.close();
-}));
-
-test('broadcastSize → 只发该 termId 的订阅者', () => withServer(fakeCtx(), async (url, srv) => {
-  const a = await openOk(wsBase(url), 'termId=r1&k=tok');
-  const b = await openOk(wsBase(url), 'termId=r2&k=tok');
-  await waitMsgs(a.msgs, 2);
-  await waitMsgs(b.msgs, 2);
-  a.msgs.length = 0;
-  b.msgs.length = 0;
-  srv.broadcastSize('r1', 100, 25);
-  await waitMsgs(a.msgs, 1);
-  assert.deepEqual(JSON.parse(a.msgs[0].data), { t: 'size', cols: 100, rows: 25 });
-  await sleep(120);
-  assert.equal(b.msgs.length, 0);
-  a.ws.close();
-  b.ws.close();
-}));
+// 尺寸帧测试已随「手机只留记录视图、不要终端镜像」整体拆除（size 帧无消费者）。
 
 test('WS scroll 消息一律忽略（独立滚动需求：手机滑动不得作用于终端）', () => {
   const scrolls = [];

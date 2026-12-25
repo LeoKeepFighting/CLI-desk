@@ -1,5 +1,6 @@
 'use strict';
-// cli-desk 远程 PWA 逻辑：token 配对、四视图、WS 客户端（回放/重连）、xterm 终端。
+// cli-desk 远程 PWA 逻辑：token 配对、视图、WS 客户端（重连/输入）、记录视图（转录轮询）。
+// 手机端只留记录（用户定案：不要终端镜像）——xterm 已从 PWA 拆除，@xterm 仅桌面 renderer 使用。
 // 红线提醒（main.js:333-338 在案教训）：\r 由服务端两步写入负责，前端只发文本、绝不发回车。
 (() => {
   const TOKEN_KEY = 'cliDeskRemoteToken';
@@ -56,19 +57,13 @@
     return res;
   }
 
-  // ---------- 详情视图状态（WS/终端/定时器都在这套里，切视图必须整体拆） ----------
-  let ws = null, wsIntent = false, term = null, fitAddon = null;
-  let rzHandler = null, rzTimer = null, decoder = null, trTimer = null;
+  // ---------- 详情视图状态（WS/定时器都在这套里，切视图必须整体拆） ----------
+  let ws = null, wsIntent = false, trTimer = null;
 
   function teardownDetail() {
     wsIntent = false;
     if (ws) { const w = ws; ws = null; w.onopen = w.onmessage = w.onclose = w.onerror = null; try { w.close(); } catch (e) { } }
-    if (rzTimer) { clearTimeout(rzTimer); rzTimer = null; }
     if (trTimer) { clearInterval(trTimer); trTimer = null; }
-    if (rzHandler) { window.removeEventListener('resize', rzHandler); rzHandler = null; }
-    if (term) { const t = term; term = null; try { t.dispose(); } catch (e) { } }
-    fitAddon = null;
-    decoder = null;
   }
 
   // ---------- 视图④：未配对 / 配对失效 ----------
@@ -209,99 +204,28 @@
     }
   }
 
-  // ---------- 视图②：会话详情（xterm + WS） ----------
+  // ---------- 视图②：会话详情（记录视图 + WS：输入/状态；无终端镜像） ----------
   function showDetail(termId, cwd) {
     teardownDetail();
     app.innerHTML = '';
     const badge = el('span', { class: 'badge' }, '连接中');
     const setBadge = (text, cls) => { badge.textContent = text; badge.className = 'badge' + (cls ? ' ' + cls : ''); };
-    const host = el('div', { class: 'term-host' });
     const input = el('input', { class: 'chat-input', type: 'text', placeholder: '输入内容…', autocomplete: 'off' });
     const sendBtn = el('button', { class: 'btn primary', onclick: send }, '发送');
-    // 终端/记录切换（独立滚动需求）：「记录」= 会话 jsonl 转录、原生滚动纯本地；
-    // 「终端」保持实时镜像（共享 TUI 视图，不滚动）。输入条两页都可见，回复照旧走终端。
+    // 手机端只留记录视图（用户定案：不要终端镜像）：会话转录原生滚动纯本地；
+    // 回复仍经输入条走 WS→PTY（两步写入红线不变）。
     const trHost = el('div', { class: 'tr-host' });
-    trHost.style.display = 'none';
-    const segTerm = el('button', { class: 'seg-btn on', onclick: () => setTab('term') }, '终端');
-    const segTr = el('button', { class: 'seg-btn', onclick: () => setTab('tr') }, '记录');
     app.append(
       el('div', { class: 'topbar' },
         el('button', { class: 'btn', onclick: () => showList() }, '‹ 列表'),
         el('span', { class: 'term' }, termId),
         badge),
       el('div', { class: 'detail-cwd' }, cwd || ''),
-      el('div', { class: 'seg' }, segTerm, segTr),
-      host,
       trHost,
       el('div', { class: 'inputbar' }, input, sendBtn));
 
-    // xterm：规格钉死 fontSize 13 / 背景 #0c1017 / convertEol:false
-    term = new Terminal({
-      fontSize: 13,
-      convertEol: false,
-      cursorBlink: true,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Courier New", monospace',
-      theme: { background: '#0c1017', foreground: '#d8dee9', cursor: '#79c0ff', selectionBackground: '#264f7866' },
-    });
-    fitAddon = new FitAddon.FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(host);
-    try { fitAddon.fit(); } catch (e) { }
-
-    // 会话尺寸适配（验收#5）：一个 PTY 只有一个尺寸，Claude 按会话真实列数排版；
-    // 手机把字号缩到整宽放得下（等宽字宽≈0.62×字号，下限 4px），仍超宽时 .term-host 横向滚动兜底。
-    // 服务端 size 帧先于回放到达：先摆好终端再收流，不错位。
-    let sessCols = 0, sessRows = 0;
-    function applySize(cols, rows) {
-      if (!term || !(cols > 0) || !(rows > 0)) return;
-      const w = Math.max(60, host.clientWidth - 8);
-      const fs = Math.max(4, Math.min(16, Math.floor(w / (cols * 0.62))));
-      try { term.options.fontSize = fs; } catch (e) { }
-      try { term.resize(cols, rows); } catch (e) { }
-      sessCols = cols; sessRows = rows;
-    }
-
-    // 独立滚动需求（验收⑥重做）：手机竖划不再发送任何终端事件——旧方案合成滚轮序列滚的是
-    // 共享 TUI 视图，手机与桌面会一起动（用户否决）。历史阅读由「记录」视图承担（原生滚动）；
-    // 这里只保留超宽会话的横向平移兜底（验收#5）。preventDefault 拦 iOS 页面回弹与合成鼠标事件。
-    let tX = null;
-    host.addEventListener('touchstart', e => {
-      if (e.touches.length === 1) tX = e.touches[0].clientX;
-    }, { passive: true });
-    host.addEventListener('touchmove', e => {
-      if (tX == null || e.touches.length !== 1) return;
-      const x = e.touches[0].clientX;
-      if (host.scrollWidth > host.clientWidth) host.scrollLeft += tX - x; // 超宽会话横向平移兜底（验收#5）
-      tX = x;
-      e.preventDefault();
-    }, { passive: false });
-    const endTouch = () => { tX = null; };
-    host.addEventListener('touchend', endTouch);
-    host.addEventListener('touchcancel', endTouch);
-    rzHandler = () => {
-      if (rzTimer) clearTimeout(rzTimer);
-      rzTimer = setTimeout(() => {
-        rzTimer = null;
-        if (!term) return;
-        if (sessCols) applySize(sessCols, sessRows); // 会话尺寸已知：只按新宽度重算字号
-        else if (fitAddon) { try { fitAddon.fit(); } catch (e) { } }
-      }, 200);
-    };
-    window.addEventListener('resize', rzHandler);
-
     // ---------- 记录视图：会话转录（GET /api/transcript），原生滚动纯本地、零发终端 ----------
-    let trLastJson = null, trOk = false;
-    function setTab(tab) {
-      segTerm.className = 'seg-btn' + (tab === 'term' ? ' on' : '');
-      segTr.className = 'seg-btn' + (tab === 'tr' ? ' on' : '');
-      host.style.display = tab === 'term' ? '' : 'none';
-      trHost.style.display = tab === 'tr' ? '' : 'none';
-      if (tab === 'term' && term) { try { term.refresh(0, term.rows - 1); } catch (e) { } } // display:none→块 后重绘
-      if (tab === 'tr') {
-        loadTranscript();
-        if (!trTimer) trTimer = setInterval(loadTranscript, 5000); // 服务端 mtime 缓存，无变化时零成本
-      } else if (trTimer) { clearInterval(trTimer); trTimer = null; }
-    }
+    let trLastJson = null, trOk = false, trThrottle = 0;
     async function loadTranscript() {
       let entries;
       try {
@@ -326,6 +250,8 @@
       }
       if (atBottom) trHost.scrollTop = trHost.scrollHeight; // 在底部时跟随新内容
     }
+    loadTranscript();
+    trTimer = setInterval(loadTranscript, 5000); // 服务端 mtime 缓存，无变化时零成本
 
     function send() {
       const msg = input.value;
@@ -336,7 +262,8 @@
     }
     input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
 
-    // WS 客户端：退避 1s/2s/4s/8s 封顶；每次 open 先 clear（回放会重发全量历史，防重复）
+    // WS 客户端：退避 1s/2s/4s/8s 封顶。手机端不再渲染终端流：连接只用于发输入、
+    // 收状态（ready/exit/kicked）；二进制帧=会话有新输出 → 节流 2s 触发转录刷新。
     let backoff = 1000;
     let opened = false; // 本次尝试是否成功打开过
     let refused = 0;    // 连续"从未打开"的次数（升级即拒：会话多半已不在，评审 Important #4 场景 b）
@@ -345,23 +272,16 @@
       if (!wsIntent) return;
       opened = false;
       const w = new WebSocket(`ws://${location.host}/ws?termId=${encodeURIComponent(termId)}&k=${encodeURIComponent(getToken())}`);
-      // 浏览器默认 binaryType='blob'：e.data 是 Blob，TextDecoder.decode(Blob) 读不出来，
-      // 二进制帧（回放+实时）会全部丢失、终端永远空白（Task 9 验收实锤）。必须显式 arraybuffer。
-      w.binaryType = 'arraybuffer';
       ws = w;
-      w.onopen = () => {
-        opened = true; refused = 0;
-        decoder = new TextDecoder();
-        if (term) try { term.clear(); } catch (e) { } // 浏览器保证 open 先于 message，此处 clear 安全
-      };
+      w.onopen = () => { opened = true; refused = 0; };
       w.onmessage = e => {
-        if (typeof e.data !== 'string') { // 二进制 → 终端字节流
-          if (term && decoder) term.write(decoder.decode(e.data, { stream: true }));
+        if (typeof e.data !== 'string') { // 二进制帧：内容不再渲染，只当「有新输出」信号
+          const now = Date.now();
+          if (now - trThrottle > 2000) { trThrottle = now; loadTranscript(); }
           return;
         }
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
-        if (m.t === 'size') { applySize(m.cols, m.rows); } // 会话真实尺寸 → 缩放字号完整显示（验收#5）
-        else if (m.t === 'ready') { backoff = 1000; setBadge('已连接', 'ok'); }
+        if (m.t === 'ready') { backoff = 1000; setBadge('已连接', 'ok'); }
         else if (m.t === 'exit') {
           wsIntent = false; // 终态：会话结束后服务端随即 close(1000)，不再重连（评审 Important #4 场景 a）
           setBadge('已结束', 'end');
@@ -397,11 +317,7 @@
 
   // ---------- 启动 ----------
   takeHashToken();
-  if (!window.Terminal || !window.FitAddon) {
-    app.append(el('div', { class: 'unpaired' },
-      el('div', { class: 'unpaired-title' }, '资源加载失败'),
-      el('div', { class: 'unpaired-msg' }, '终端组件没有加载出来，请刷新重试')));
-  } else if (!getToken()) {
+  if (!getToken()) {
     showUnpaired();
   } else {
     showList();
