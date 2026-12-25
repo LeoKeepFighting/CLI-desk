@@ -671,7 +671,7 @@ ipcMain.handle('svc:stop', async (_e, which) => {
 
 // ---------- Strata 更新(手动:检查 → 确认 → 执行) ----------
 // 状态全在这里,随 svcDetail 下发给面板(2s 轮询重绘不丢状态)
-const strataUpdate = { checking: false, confirming: false, check: null, checkError: '', checkTime: 0, updating: false, output: '', result: null };
+const strataUpdate = { checking: false, confirming: false, check: null, checkError: '', checkTime: 0, updating: false, output: '', result: null, progress: null, stage: '' };
 // feed 在 GitHub:Clash 在跑才注入代理,否则直连(失败会原样报错进面板)
 const updateProxyEnv = () => (svcManager.snapshot().clash.state === 'up' ? services.proxyEnvFor(true) : {});
 
@@ -690,7 +690,7 @@ async function svcDetail(which) {
       metrics: await fetchJson('http://127.0.0.1:8080/metrics'),
       status: await fetchJson('http://127.0.0.1:8080/status'),
       log: logPath ? services.readTail(logPath) : '',
-      update: { checking: strataUpdate.checking, check: strataUpdate.check, checkError: strataUpdate.checkError, checkTime: strataUpdate.checkTime, updating: strataUpdate.updating, output: strataUpdate.output, result: strataUpdate.result },
+      update: { checking: strataUpdate.checking, check: strataUpdate.check, checkError: strataUpdate.checkError, checkTime: strataUpdate.checkTime, updating: strataUpdate.updating, output: strataUpdate.output, result: strataUpdate.result, progress: strataUpdate.progress, stage: strataUpdate.stage },
     };
   }
   return {
@@ -749,26 +749,64 @@ ipcMain.handle('strata:updateRun', async () => {
   // 所以面板自编排:先停 → --wait 120 兜底等租约释放(_model_check 里 wait 先于 consent)→ 更新 → 无论成败拉回。
   const snap0 = svcManager.snapshot();
   const wasUp = { strata: snap0.strata.state !== 'down', hindsight: snap0.hindsight.state !== 'down' };
-  const note = line => { strataUpdate.output = (strataUpdate.output + line).slice(-20000); };
+  const note = line => { strataUpdate.output = (strataUpdate.output + line).slice(-20000); strataUpdate.stage = line.trim(); };
+  // jsonl 模式逐行流式 JSON 事件(progress/models/waiting),末行是带 ok/exit_code 的结果 JSON;
+  // json 模式全憋到最后,面板看不见进度。progress 两种形态:下载 done/total/percent,校验 done_bytes/total_bytes
+  let buf = '', fin = null;
+  const handleLine = raw => {
+    const line = raw.trim();
+    if (!line.startsWith('{')) return;
+    let ev;
+    try { ev = JSON.parse(line); } catch { return; }
+    if (ev.event === 'progress') {
+      const done = ev.done != null ? ev.done : ev.done_bytes;
+      const total = ev.total != null ? ev.total : ev.total_bytes;
+      strataUpdate.progress = {
+        label: ev.label || ev.component || '', phase: ev.phase || '',
+        done: done != null ? done : null, total: total != null ? total : null,
+        percent: ev.percent != null ? ev.percent : (total ? (done / total) * 100 : null),
+        bps: ev.bytes_per_second || 0,
+      };
+      strataUpdate.stage = (ev.phase === 'download' ? '下载 ' : ev.phase === 'verify' ? '校验 ' : '更新 ') + (strataUpdate.progress.label || '');
+    } else if (ev.event === 'waiting') {
+      strataUpdate.stage = '引擎仍在服务,等它停下…';
+    } else if (ev.event === 'models' && ev.message) {
+      strataUpdate.stage = ev.message;
+    } else if (ev.ok !== undefined && !ev.event) {
+      fin = ev;
+    }
+  };
   try {
     if (wasUp.strata) {
-      note('[面板] 停止 Strata(级联停 Hindsight)...\n');
+      note('[面板] 停止 Strata(级联停 Hindsight)...');
       await svcManager.stop('strata');
-      note('[面板] 已停止,等引擎释放共享租约...\n');
+      note('[面板] 已停止,等引擎释放共享租约...');
       await new Promise(res => setTimeout(res, 3000));
     }
-    const res = await services.runStrataUpdate(['update', '--yes', '--wait', '120', '--stop-model', '--start-again', '--output', 'json'], {
+    const res = await services.runStrataUpdate(['update', '--yes', '--wait', '120', '--stop-model', '--start-again', '--output', 'jsonl'], {
       env: updateProxyEnv(), timeoutMs: 30 * 60000,
-      onOutput: chunk => { strataUpdate.output = (strataUpdate.output + chunk).slice(-20000); },
+      onOutput: chunk => {
+        strataUpdate.output = (strataUpdate.output + chunk).slice(-20000);
+        buf += chunk;
+        const parts = buf.split('\n');
+        buf = parts.pop();
+        parts.forEach(handleLine);
+      },
     });
-    // 失败时把 Strata 的原始报错尾带上:渲染端只显示 result.error(renderer/app.js),不能只给退出码
+    if (buf.trim()) handleLine(buf);
+    // 失败时把 Strata 的原始报错带进面板错误:渲染端只显示 result.error(renderer/app.js),不能只给退出码
     const tail = String(strataUpdate.output || '').trim().split('\n').filter(Boolean).slice(-3).join(' | ').slice(-400);
-    strataUpdate.result = {
-      ok: res.code === 0, code: res.code,
-      error: res.error || (res.code === 0 ? '' : '更新失败(退出码 ' + res.code + ')' + (tail ? '; ' + tail : '')),
-      time: Date.now(),
-    };
-    return { ok: strataUpdate.result.ok, code: res.code, error: strataUpdate.result.error };
+    const failed = ((fin && fin.results) || []).filter(r => r && r.status === 'failed')
+      .map(r => (r.component || r.shape || '?') + ': ' + String(r.error || '').replace(/\.$/, '')).join('; ');
+    const okFinal = fin ? !!fin.ok : res.code === 0;
+    let errMsg = '';
+    if (!okFinal) {
+      errMsg = res.error || (fin && fin.error && fin.error.message) || failed
+        || ('更新失败(退出码 ' + (fin && fin.exit_code != null ? fin.exit_code : res.code) + ')' + (tail ? '; ' + tail : ''));
+    }
+    strataUpdate.result = { ok: okFinal, code: fin && fin.exit_code != null ? fin.exit_code : res.code, error: errMsg, time: Date.now() };
+    strataUpdate.progress = null; strataUpdate.stage = '';
+    return { ok: strataUpdate.result.ok, code: strataUpdate.result.code, error: strataUpdate.result.error };
   } finally {
     // 失败时旧引擎原封不动:照样拉回,别把服务留在 down
     try {

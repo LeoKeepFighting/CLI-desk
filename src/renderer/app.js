@@ -1437,7 +1437,17 @@ function strataUpdateHTML(u) {
     const ctl = svcTile('Control', esc(c.installed || '—'), c.status === 'current' ? '已是最新' : c.status === 'available' ? '可更新 → ' + esc(c.offered || '') : esc(c.status || ''));
     body = `<div class="svc-grid">${eng}${ctl}</div>`;
   }
-  if (u.updating) body += `<pre class="svc-log">${esc((u.output || '').slice(-4000)) || '更新中…'}</pre>`;
+  if (u.updating) {
+    // 进度来自主进程解析的 jsonl progress 事件;没有 progress 时显示阶段文案(停止/等租约/下载/校验)
+    const p = u.progress;
+    const pct = p && p.percent != null ? Math.max(0, Math.min(100, Math.round(p.percent))) : null;
+    const mb = n => (n / 1e6).toFixed(1);
+    const line = p
+      ? `${p.label}${pct != null ? ' ' + pct + '%' : ''}${p.done != null && p.total != null ? ' ' + mb(p.done) + '/' + mb(p.total) + ' MB' : ''}${p.bps ? '  ' + mb(p.bps) + ' MB/s' : ''}`.trim() || u.stage || '更新中…'
+      : (u.stage || '更新中…');
+    body += `<div class="svc-sub">${esc(line)}</div>`;
+    if (pct != null) body += `<div style="height:6px;background:#2a2a2e;border-radius:3px;overflow:hidden;margin:4px 0"><div style="height:100%;width:${pct}%;background:#4a9eff;border-radius:3px"></div></div>`;
+  }
   if (u.result) body += `<div class="svc-sub">${u.result.ok ? '更新完成' : esc('更新失败:' + (u.result.error || ''))}</div>`;
   return head + body;
 }
