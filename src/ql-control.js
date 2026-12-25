@@ -149,7 +149,16 @@ function createQlControl() {
     return { ok: true, effects: [{ kind: 'releasePage', tabId }] };
   }
 
-  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage };
+  // Task 6：只读 getter（桥命令面 task.status 聚合 / p<N> 解析用；语义零变化）
+  function getTask(taskId) {
+    const t = tasks.get(taskId);
+    if (!t) return null;
+    return { id: t.id, name: t.name, termId: t.termId, state: t.state, pages: t.pages.map(p => ({ tabId: p.tabId, label: p.label, origin: p.origin, ownership: p.ownership })) };
+  }
+  function listTasks() {
+    return [...tasks.values()].map(t => ({ id: t.id, name: t.name, termId: t.termId, state: t.state }));
+  }
+  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
 }
 
 module.exports = { createQlControl };

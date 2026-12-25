@@ -123,4 +123,25 @@ test('closeTaskPage：pages 空 → finished；非空 → 任务续存', () => {
   assert.strictEqual(c.taskByName('t').pages.length, 1);
   c.closeTaskPage(taskId, 'tab-b');
   assert.strictEqual(c.taskByName('t').state, 'finished'); // 空 → finished
+});test('getTask：只读快照（pages 为副本）；不存在 → null', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term-1');
+  c.attachPage(taskId, 'tab-a', 'agent');
+  const g = c.getTask(taskId);
+  assert.strictEqual(g.id, taskId);
+  assert.strictEqual(g.name, 't');
+  assert.strictEqual(g.state, 'ready');
+  assert.deepStrictEqual(g.pages, [{ tabId: 'tab-a', label: 'p1', origin: 'agent', ownership: 'agent' }]);
+  g.pages.push({}); // 副本：外部改动不渗透内部
+  assert.strictEqual(c.getTask(taskId).pages.length, 1);
+  assert.strictEqual(c.getTask('t-nope'), null);
+});
+test('listTasks：全部任务摘要（id/name/termId/state）', () => {
+  const c = createQlControl();
+  c.createTask('a', 'term-1');
+  c.createTask('b', null);
+  const list = c.listTasks();
+  assert.strictEqual(list.length, 2);
+  assert.deepStrictEqual(list.map(t => [t.name, t.state]), [['a', 'ready'], ['b', 'ready']]);
+  assert.ok(list.every(t => t.id && 'termId' in t));
 });

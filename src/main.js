@@ -997,12 +997,15 @@ function ensureQlAnimDriver() {
   }
   return qlAnimDriver;
 }
+// 渲染进程事件统一出口（ql:event 通道）：Task 6 桥命令面也经它发 agent-tab/tab-removed/tab-hidden/ctl-state
+function qlEmit(ev) { try { if (win) win.webContents.send('ql:event', ev); } catch { } }
 function ensureQlViews() {
   if (!qlViews && win) qlViews = createQlViews({ win, emit: ev => {
-    try { win.webContents.send('ql:event', ev); } catch { }
+    qlEmit(ev);
     // 计划② Task 4：导航即作废 refMap（旧 ref 不得误操作，Review Focus 4）；渲染进程gone 作废+分离 debugger
     if (qlSnap && ev.type === 'view-nav') qlSnap.invalidate(ev.tabId);
-    if (qlSnap && ev.type === 'view-gone') { qlSnap.invalidate(ev.tabId); if (qlCdp) qlCdp.detach(ev.tabId); }
+    // Task 6 钩子：view 销毁（崩溃等）同步控制状态机——任务标记 closed，镜像 ego closed 态
+    if (qlSnap && ev.type === 'view-gone') { qlSnap.invalidate(ev.tabId); if (qlCdp) qlCdp.detach(ev.tabId); ensureQlControl().viewGone(ev.tabId); }
   } });
   return qlViews;
 }
@@ -1048,12 +1051,16 @@ function syncQlFocus(tabId, ownership) {
   const v = qlViews && qlViews._views.get(tabId);
   if (v && typeof v.setFocusable === 'function') v.setFocusable(ownership === 'user'); // E45 探测为 undefined，防御保留
 }
+// ownership 变化双路推送（Task 6）：view 的 preload（遮罩/条）+ 渲染进程 ql:event（标签视觉）。
+// view 已销毁时只走渲染进程路（标签清理/转用户态）。takeOver/handBack/首触翻转/finish 释放都经这里。
 function pushQlCtlState(tabId) {
   const v = qlViews && qlViews._views.get(tabId);
-  if (!v) return;
   const state = qlCtlStateFor(tabId);
-  syncQlFocus(tabId, state.ownership);
-  try { v.webContents.send('ql-ctl-state', state); } catch { }
+  if (v) {
+    syncQlFocus(tabId, state.ownership);
+    try { v.webContents.send('ql-ctl-state', state); } catch { }
+  }
+  qlEmit({ type: 'ctl-state', tabId, ownership: state.ownership, taskName: state.taskName });
 }
 
 ipcMain.on('ql-ctl-hello', e => {
@@ -1090,17 +1097,28 @@ ipcMain.on('ql-ctl-action', (e, payload) => {
 
 // ---------- 速览接管桥（命名管道服务器，计划②）----------
 const { createQlBridgeServer } = require('./ql-bridge');
+const { createQlBridgeCmds } = require('./ql-bridge-cmds');
 let qlBridge = null;
+let qlCmds = null;
+// 可见 tab 集合（tab.list/task.status 的 visible 字段）：ql:view-show 维护——
+// agent-tab 创建=false、标签点击显示=true、隐藏/关闭=true 移除
+const qlVisible = new Set();
 function ensureQlBridge() {
   if (qlBridge) return qlBridge;
+  qlCmds = createQlBridgeCmds({
+    getCtl: () => ensureQlControl(),
+    getViews: () => ensureQlViews(), // 惰性：CLI 打过来时 win 必已就绪；win 未就绪 → null → tab.open 报"速览 view 不可用"
+    getSnap: () => qlSnap,
+    getOps: () => qlOps,
+    emit: qlEmit,
+    pushCtl: pushQlCtlState,
+    visible: qlVisible,
+  });
   qlBridge = createQlBridgeServer({
     pipeName: 'cli-desk-ql-bridge',
     log: m => qlDiag('[bridge] ' + m),
-    // Task 1 只有 ping；命令面在计划② Task 6 扩展（deps 经闭包取 qlViews/terms/win）
-    handler: (req, respond) => {
-      if (req.cmd === 'ping') return respond({ ok: true, data: { pong: true, termId: req.termId || null } });
-      respond({ ok: false, error: 'unknown command: ' + req.cmd });
-    },
+    // Task 6：分发逻辑在 ql-bridge-cmds（main 与 smoke 共用同一份代码）
+    handler: (req, respond) => { qlCmds.dispatch(req).then(respond, e => respond({ ok: false, error: String((e && e.message) || e) })); },
   });
   qlBridge.start();
   return qlBridge;
@@ -1113,9 +1131,25 @@ ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => {
   const v = q._views.get(tabId); // 诊断：拖宽错位排查——收到的 rect 与实际生效的 bounds 对照
   qlDiag('[bounds-applied] tab=' + tabId + ' sent=' + JSON.stringify(rect) + ' actual=' + JSON.stringify(v ? v.getBounds() : null));
 });
-ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); });
+ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); if (visible) qlVisible.add(tabId); else qlVisible.delete(tabId); });
 ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if (q) q.nav(tabId, n); });
-ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); if (q) q.close(tabId); if (qlCdp) qlCdp.detach(tabId); });
+// 彻底关闭 view 标签：渲染进程对 agent 页也走这条（主进程按控制面有无 entry 分支——
+// 有 entry = agent 页：同步 closeTaskPage（任务 closed/finished）；用户页无 entry，零副作用）。
+// 计划② Task 6 Ruling：不新开 ql:ctlPageClose 通道，复用 ql:view-close，免动 preload（brief Files 未列 preload）。
+ipcMain.handle('ql:view-close', (_e, { tabId }) => {
+  const q = ensureQlViews(); if (q) q.close(tabId); if (qlCdp) qlCdp.detach(tabId);
+  if (qlSnap) qlSnap.invalidate(tabId);
+  qlVisible.delete(tabId);
+  const ctl = ensureQlControl();
+  const st = ctl.ctlStatus(tabId);
+  if (st && st.taskName) {
+    const task = ctl.taskByName(st.taskName);
+    if (task) {
+      const r = ctl.closeTaskPage(task.id, tabId);
+      if (r.ok) pushQlCtlState(tabId); // releasePage 效应：遮罩/条消失 + 标签转用户态
+    }
+  }
+});
 // 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程按帧插值（open 220ms / close 300ms），
 // 与 CSS panel-in/panel-out 同一条 cubic-bezier（ql-geometry.easeSwift）；新请求即取消旧插值。
 ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {

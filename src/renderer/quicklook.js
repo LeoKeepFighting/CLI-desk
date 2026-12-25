@@ -19,7 +19,7 @@ const qlActive = () => ql.items.find(i => i.id === ql.activeId) || null;
 const hostOf = url => { try { return new URL(url).host; } catch { return url; } };
 const isWebTab = it => !!(it && it.view); // 用户网页标签：WebContentsView 内嵌（无 hwnd）
 const isNative = it => it.kind === 'web' && !it.view; // agent/ego 标签：由 attach 的原生窗口显示
-const qlTitle = it => it.kind === 'web' ? (it.title || hostOf(it.url)) : it.kind === 'start' ? '开始' : baseNameOf(it.r.path);
+const qlTitle = it => it.kind === 'web' ? (it.taskName || it.title || hostOf(it.url)) : it.kind === 'start' ? '开始' : baseNameOf(it.r.path);
 const qlIcon = it => it.kind === 'web' ? (it.agent ? 'bot' : 'globe') : it.kind === 'start' ? 'search' : (KIND_ICON[it.r.kind] || 'fileText');
 const webSupported = () => state.platform === 'win32';
 
@@ -84,6 +84,7 @@ function qlBgPop() {
   if (!pop) { pop = document.createElement('div'); pop.id = 'ql-bg-pop'; bar.appendChild(pop); }
   return pop;
 }
+const bgKey = b => String(b.hwnd != null ? b.hwnd : b.tabId); // 后台列表键：native=窗口号，view 标签=tabId（Task 6）
 function qlToBackground(it) {
   qlDiag('[to-bg] ' + it.hwnd);
   if (it.hwnd) api.qlShow(it.hwnd, false);
@@ -97,31 +98,62 @@ function qlRenderBgPop() {
   if (!pop) return;
   if (!ql.bgOpen || !ql.bg.length) { pop.classList.remove('open'); pop.innerHTML = ''; return; }
   pop.innerHTML = `<div class="ql-bg-head">后台窗口<span>agent 开着，只是收起了标签；任务不会被关闭</span></div>` +
-    ql.bg.map(b => `<div class="ql-bg-item" data-qbr="${esc(b.hwnd)}">${icon('bot', 14)}<span class="pv-tab-text">${esc(b.title)}</span><span class="ql-bg-restore">恢复</span><span class="ql-bg-kill" data-qbkill="${esc(b.hwnd)}" title="彻底关闭这个窗口（agent 任务会结束）">关闭</span></div>`).join('');
+    ql.bg.map(b => `<div class="ql-bg-item" data-qbr="${esc(bgKey(b))}">${icon('bot', 14)}<span class="pv-tab-text">${esc(b.title)}</span><span class="ql-bg-restore">恢复</span><span class="ql-bg-kill" data-qbkill="${esc(bgKey(b))}" title="彻底关闭这个窗口（agent 任务会结束）">关闭</span></div>`).join('');
   pop.classList.add('open');
   pop.querySelectorAll('[data-qbr]').forEach(el => { el.onclick = () => qlRestoreBg(el.dataset.qbr); });
   pop.querySelectorAll('[data-qbkill]').forEach(el => { el.onclick = e => { e.stopPropagation(); qlKillBg(el.dataset.qbkill); }; });
 }
 // 后台列表里的"彻底关闭"：WM_CLOSE 真关掉窗口（agent 任务会结束），和 × 的"只收起"语义分开
-function qlKillBg(hwnd) {
-  const i = ql.bg.findIndex(b => String(b.hwnd) === String(hwnd));
+function qlKillBg(key) {
+  const i = ql.bg.findIndex(b => bgKey(b) === String(key));
   if (i < 0) return;
+  const b0 = ql.bg[i];
+  if (b0.item) { // view 标签（agent 页）：彻底关闭走 ql:view-close（主进程同步控制面 + 删标签）
+    ql.bg.splice(i, 1); qlRenderBgPop();
+    api.qlViewClose({ tabId: b0.item.id });
+    return;
+  }
   // 只发 WM_CLOSE，等 gone 事件（窗口真死）才清列表：ego 对任务空间窗口会弹确认框，
   // 取消时窗口还活着，乐观删除会让后台列表"看起来已经关了"但窗口/任务状态不一致
-  qlDiag('[kill-bg] ' + hwnd);
-  api.qlClose(hwnd);
+  qlDiag('[kill-bg] ' + b0.hwnd);
+  api.qlClose(b0.hwnd);
 }
-function qlRestoreBg(hwnd) {
-  const i = ql.bg.findIndex(b => String(b.hwnd) === String(hwnd));
+function qlRestoreBg(key) {
+  const i = ql.bg.findIndex(b => bgKey(b) === String(key));
   if (i < 0) return;
   const b = ql.bg.splice(i, 1)[0];
   ql.bgOpen = false; qlBgCovered = null; // 激活接管显隐，cover 不用恢复旧窗口
-  const it = { id: 'q' + (++ql.seq), kind: 'web', url: '', title: b.title, hwnd: String(b.hwnd), agent: true, loading: false };
+  // view 标签（桥 tab.close 收进来的）：原 item 复原；native 窗口：新建标签指回窗口
+  const it = b.item || { id: 'q' + (++ql.seq), kind: 'web', url: '', title: b.title, hwnd: String(b.hwnd), agent: true, loading: false };
   ql.items.push(it);
   qlRenderBgPop();
   qlActivate(it); // 窗口还嵌着、只是隐藏：激活即显示并贴回面板
 }
 
+// 桥 tab.close：view 标签收进后台列表（内存策略：view 不销毁，恢复即重新显示贴面板）
+function qlToBackgroundView(it) {
+  if (!ql.bg.some(b => b.tabId === it.id)) ql.bg.push({ tabId: it.id, title: qlTitle(it), item: it });
+  const idx = ql.items.indexOf(it);
+  if (idx >= 0) ql.items.splice(idx, 1);
+  ql.bgOpen = false;
+  if (ql.activeId === it.id) {
+    const next = ql.items[Math.min(idx, ql.items.length - 1)];
+    if (next) qlActivate(next); else { ql.activeId = null; closePanel(); }
+  } else qlRenderTabs();
+  qlRenderBgPop();
+}
+// 主进程已销毁 view（finish closeView / 彻底关闭）：渲染进程只移除标签，不再发关闭
+function qlRemoveItem(it) {
+  const idx = ql.items.indexOf(it);
+  if (idx < 0) return;
+  ql.items.splice(idx, 1);
+  ql.bg = ql.bg.filter(b => b.tabId !== it.id);
+  if (ql.activeId === it.id) {
+    const next = ql.items[Math.min(idx, ql.items.length - 1)];
+    if (next) qlActivate(next); else { ql.activeId = null; closePanel(); }
+  } else qlRenderTabs();
+  qlRenderBgPop();
+}
 // ---------------- 文件 ----------------
 function qlOpenFile(tab, r, text, row) {
   let it = ql.items.find(i => i.kind === 'file' && i.r.path.toLowerCase() === r.path.toLowerCase());
@@ -470,6 +502,24 @@ api.onQlEvent(ev => {
     it.error = '页面进程崩溃了，关掉这个标签再重新打开';
     qlRenderTabs();
     if (ql.activeId === it.id && panel.open) qlShowView(it);
+  } else if (ev.type === 'agent-tab') {
+    // 桥 tab.open：agent 页 = 隐藏 view 标签（标题显示任务名）；不进 active、不抢面板
+    if (ql.items.some(i => i.id === ev.tabId)) return;
+    const it = { id: ev.tabId, kind: 'web', view: true, url: ev.url, title: '', agent: true, taskName: ev.taskName || '', loading: true };
+    ql.items.push(it);
+    qlRenderTabs();
+  } else if (ev.type === 'tab-removed') {
+    const it = ql.items.find(i => i.id === ev.tabId);
+    if (it) qlRemoveItem(it);
+  } else if (ev.type === 'tab-hidden') {
+    const it = ql.items.find(i => i.id === ev.tabId);
+    if (it) qlToBackgroundView(it);
+  } else if (ev.type === 'ctl-state') {
+    // ownership 变化：用户页被翻转 → 加 bot 图标（任务名/标题不动）；释放 → 回用户态
+    const it = ql.items.find(i => i.id === ev.tabId);
+    if (!it) return;
+    it.agent = ev.ownership === 'agent';
+    qlRenderTabs();
   } else if (ev.type === 'title') {
     const it = ql.items.find(i => i.hwnd === ev.hwnd);
     if (it && ev.title) {
