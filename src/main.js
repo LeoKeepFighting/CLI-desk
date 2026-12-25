@@ -1062,7 +1062,7 @@ function pushQlCtlState(tabId) {
     syncQlFocus(tabId, state.ownership);
     try { v.webContents.send('ql-ctl-state', state); } catch { }
   }
-  qlEmit({ type: 'ctl-state', tabId, ownership: state.ownership, taskName: state.taskName });
+  qlEmit({ type: 'ctl-state', tabId, ownership: state.ownership, taskName: state.taskName, show: state.show });
 }
 
 ipcMain.on('ql-ctl-hello', e => {

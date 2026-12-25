@@ -32,7 +32,7 @@ function qlRenderTabs() {
     const tip = it.kind === 'web' ? `${qlTitle(it)}\n${it.url}` : it.kind === 'file' ? it.r.path : '';
     return `<div class="pv-tab${it.id === ql.activeId ? ' active' : ''}${it.agent ? ' agent' : ''}" data-ql="${it.id}" title="${esc(tip)}">
       ${icon(qlIcon(it), 14)}<span class="pv-tab-text">${esc(qlTitle(it))}</span>${it.loading ? '<span class="spin sm"></span>' : ''}
-      <button class="pv-tab-x" data-qlx="${it.id}" title="${it.agent ? '收起这个 agent 窗口（任务不会被关闭，可从最前面的后台角标找回并彻底关闭）' : '关闭这个标签'}">${icon('x', 12, 2)}</button>
+      <button class="pv-tab-x" data-qlx="${it.id}" title="${it.inTask ? '收起这个 agent 窗口（任务不会被关闭，可从最前面的后台角标找回并彻底关闭）' : '关闭这个标签'}">${icon('x', 12, 2)}</button>
     </div>`;
   }).join('');
   box.querySelector('.pv-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -59,6 +59,15 @@ function qlActivate(it) {
 
 function qlCloseItem(it) {
   qlDiag('[close-item] ' + (it && it.hwnd) + ' agent=' + !!(it && it.agent) + ' title=' + (it && qlTitle(it)));
+  // agent 任务页（inTask：agent-tab 或被 ctl-state 挂接的页）：× = 收起——隐藏 view +
+  // 进后台列表，任务不杀；彻底关闭走后台浮层的「关闭」（ql:view-close）。用 inTask 而不用
+  // it.agent 判定：接管期间 ownership 翻 user（it.agent=false）也仍是任务页，× 不得销毁。
+  // 用户自己开的网页标签（无 inTask）才直接销毁。
+  if (isWebTab(it) && it.inTask) {
+    api.qlViewShow({ tabId: it.id, visible: false });
+    qlToBackgroundView(it); // 含 splice/激活接管/浮层刷新（与桥 tab.close 同一函数）
+    return;
+  }
   const idx = ql.items.indexOf(it);
   if (idx < 0) return;
   ql.items.splice(idx, 1);
@@ -505,7 +514,7 @@ api.onQlEvent(ev => {
   } else if (ev.type === 'agent-tab') {
     // 桥 tab.open：agent 页 = 隐藏 view 标签（标题显示任务名）；不进 active、不抢面板
     if (ql.items.some(i => i.id === ev.tabId)) return;
-    const it = { id: ev.tabId, kind: 'web', view: true, url: ev.url, title: '', agent: true, taskName: ev.taskName || '', loading: true };
+    const it = { id: ev.tabId, kind: 'web', view: true, url: ev.url, title: '', agent: true, taskName: ev.taskName || '', inTask: true, loading: true };
     ql.items.push(it);
     qlRenderTabs();
   } else if (ev.type === 'tab-removed') {
@@ -519,6 +528,9 @@ api.onQlEvent(ev => {
     const it = ql.items.find(i => i.id === ev.tabId);
     if (!it) return;
     it.agent = ev.ownership === 'agent';
+    // inTask：任务页标记（× = 收起）。任务结束（show:false）后保留页回普通标签，× 直接关闭
+    if (ev.show === false) it.inTask = false;
+    else if (ev.taskName) it.inTask = true;
     qlRenderTabs();
   } else if (ev.type === 'title') {
     const it = ql.items.find(i => i.hwnd === ev.hwnd);
