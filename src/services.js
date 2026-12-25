@@ -5,8 +5,20 @@ const fs = require('fs');
 const path = require('path');
 const { spawn: cpSpawn } = require('child_process');
 
-const STRATA_PY = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\python\\python.exe';
-const STRATA_SERVER = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\serve\\server.py';
+// Control 启动路径解析:`strata update` 把新 Control 装进 components/control/(active.json 记活跃版本);
+// terminal/current 是桌面安装的 junction,装在装的那一刻就冻结旧版。裸起 current 的 server.py 会把
+// Control 永远钉在旧版(引擎能切是因为 server 启动时自己挑引擎,Control 代码不会)。
+// 优先活跃包(自带 python+serve+bin),缺了回退 terminal/current(旧布局)。
+const STRATA_TERMINAL = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal';
+const STRATA_CONTROL_DIR = 'E:\\Strata\\components\\control';
+function activeControlRoot() {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(STRATA_CONTROL_DIR, 'active.json'), 'utf8'));
+    const root = path.join(STRATA_CONTROL_DIR, String(j.folder || j.version || ''));
+    if (fs.existsSync(path.join(root, 'serve', 'server.py'))) return root;
+  } catch { }
+  return path.join(STRATA_TERMINAL, 'current');
+}
 const STRATA_CFG = 'E:\\Strata\\install\\strata-qwen4-35b-a3b-ud-q4_k_xl.json';
 const HINDSIGHT_DIR = 'E:\\Workstation\\01-apps\\hindsight';
 const CLASH = { name: 'Clash', port: 7897 };
@@ -163,9 +175,10 @@ function parseEnvBat(file) {
 // env.bat 变量 spawn 时解析注入,日志用打开的 fd 接住(等价于原来的 >> server.log 2>&1)。
 function launchArgs(which) {
   if (which === 'strata') {
+    const root = activeControlRoot();
     return {
-      file: STRATA_PY,
-      args: [STRATA_SERVER, '--engine', 'strata', '--config', STRATA_CFG, '--port', String(SERVICES.strata.port)],
+      file: path.join(root, 'python', 'python.exe'),
+      args: [path.join(root, 'serve', 'server.py'), '--engine', 'strata', '--config', STRATA_CFG, '--port', String(SERVICES.strata.port)],
       opts: undefined,
     };
   }
@@ -334,16 +347,31 @@ const strataActive = snap => snap.strata.state !== 'down';
 const hindsightOrphan = snap => snap.strata.state === 'down' && snap.hindsight.state !== 'down';
 
 // ---------- Strata 更新(手动检查/执行,面板按钮触发) ----------
-const STRATA_CLI = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\bin\\strata.cmd';
-// 本地版本显示(不走网络、不依赖 feed):running = terminal/current 指向的 Control 代码版本;
-// installed = components/control/active.json 记录的已装版本(更新装的那个);引擎版本由 server 自报 metrics
-const STRATA_CONTROL_DIR = 'E:\\Strata\\components\\control';
-function localVersions() {
-  const out = { controlRunning: '', controlInstalled: '' };
+// CLI 入口跟随活跃包:检查/更新跑新版代码
+function strataCli() {
+  return path.join(activeControlRoot(), 'bin', 'strata.cmd');
+}
+// running 版本:端口上 server 进程 cmdline 里的真实代码树(→ 根 → VERSION),60s 缓存;
+// 服务没起或查询失败回退 terminal/current
+const RUNVER_CACHE = { at: 0, ver: '' };
+async function runningControlVersion() {
+  if (Date.now() - RUNVER_CACHE.at < 60000) return RUNVER_CACHE.ver;
+  let ver = '';
   try {
-    const terminal = path.resolve(path.dirname(STRATA_CLI), '..', '..');
-    out.controlRunning = fs.readFileSync(path.join(terminal, 'current', 'VERSION'), 'utf8').trim();
+    const { execFile } = require('child_process');
+    const ps = `$c = Get-NetTCPConnection -LocalPort ${SERVICES.strata.port} -State Listen -ErrorAction Stop | Select-Object -First 1; (Get-CimInstance Win32_Process -Filter ("ProcessId=" + $c.OwningProcess)).CommandLine`;
+    const out = await new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 5000, windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(String(stdout)))));
+    const m = out.match(/^(.*)[\\/]serve[\\/]server\.py/);
+    if (m) ver = fs.readFileSync(path.join(m[1], 'VERSION'), 'utf8').trim();
   } catch { }
+  if (!ver) { try { ver = fs.readFileSync(path.join(STRATA_TERMINAL, 'current', 'VERSION'), 'utf8').trim(); } catch { } }
+  RUNVER_CACHE.at = Date.now(); RUNVER_CACHE.ver = ver;
+  return ver;
+}
+// 本地版本显示(不走网络、不依赖 feed):running = 运行中 server 的真实代码版本;
+// installed = components/control/active.json 记录的已装版本;引擎版本由 server 自报 metrics
+async function localVersions() {
+  const out = { controlRunning: '', controlInstalled: '' };
   try {
     out.controlInstalled = String(JSON.parse(fs.readFileSync(path.join(STRATA_CONTROL_DIR, 'active.json'), 'utf8')).version || '');
   } catch {
@@ -352,6 +380,7 @@ function localVersions() {
       out.controlInstalled = dirs[0] || '';
     } catch { }
   }
+  out.controlRunning = await runningControlVersion();
   return out;
 }
 // --output json 的 stdout 可能夹杂讯行:从第一个 { 起解析,失败返回 null
@@ -379,7 +408,7 @@ function runStrataUpdate(args, { spawnImpl, killTreeImpl, env, timeoutMs = 90000
     };
     try {
       const doSpawn = spawnImpl || ((file, a, opts) => cpSpawn(file, a, opts));
-      child = doSpawn('cmd.exe', ['/c', STRATA_CLI, ...args], {
+      child = doSpawn('cmd.exe', ['/c', strataCli(), ...args], {
         windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, ...(env || {}) },
       });
@@ -401,4 +430,4 @@ function runStrataUpdate(args, { spawnImpl, killTreeImpl, env, timeoutMs = 90000
   });
 }
 
-module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, STRATA_CLI, parseUpdateCheck, updateAvailable, runStrataUpdate, localVersions };
+module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, strataCli, parseUpdateCheck, updateAvailable, runStrataUpdate, localVersions };
