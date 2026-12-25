@@ -61,4 +61,9 @@ contextBridge.exposeInMainWorld('api', {
   clashUpdateProfile: uid => ipcRenderer.invoke('clash:updateProfile', uid),
   clashProfiles: () => ipcRenderer.invoke('clash:profiles'),
   clashPanelState: () => ipcRenderer.invoke('clash:panelState'),
+  // 手机远程（局域网 sidecar）：设置面板配对入口（计划 Task 8）
+  remoteState: () => ipcRenderer.invoke('remote:state'),
+  remoteSetEnabled: on => ipcRenderer.invoke('remote:set-enabled', on),
+  remotePairInfo: () => ipcRenderer.invoke('remote:pair-info'),
+  remoteRegenerate: () => ipcRenderer.invoke('remote:regenerate-token'),
 });

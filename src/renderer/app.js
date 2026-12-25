@@ -1119,6 +1119,18 @@ function settingsModal() {
       <div class="field-hint">速览窗只支持 Windows；其他环境自动用系统浏览器。</div>
     </div>
     <div class="field">
+      <div class="field-label">手机远程（局域网）</div>
+      <label class="check-row"><input type="checkbox" id="s-remote" ${c.remoteEnabled ? 'checked' : ''}><span>允许同一局域网的手机查看会话并回复<div class="field-hint">手机同局域网扫码即用；重启 cli-desk 不用重扫。「重新生成 token」会把已配对手机全部踢下线，需要重扫。</span></label>
+      <div id="s-remote-panel" style="display:none;margin-top:10px;">
+        <img id="s-remote-qr" width="180" height="180" alt="配对二维码" style="background:#fff;border-radius:8px;padding:6px;">
+        <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
+          <div id="s-remote-url" style="flex:1;font-size:12px;word-break:break-all;"></div>
+          <button class="btn btn-ghost" id="s-remote-copy">复制</button>
+        </div>
+        <button class="btn btn-ghost" id="s-remote-regen" style="margin-top:8px;">重新生成 token</button>
+      </div>
+    </div>
+    <div class="field">
       <div class="field-label">启动 claude 时附加的参数</div>
       <input type="text" class="text-input" id="s-args" value="${esc(c.claudeArgs || '')}" placeholder="例如 --dangerously-skip-permissions --model opus" spellcheck="false">
       <div class="field-hint">默认带 --dangerously-skip-permissions：Claude 改文件、执行命令都不再逐个确认。不想要就删掉它。对之后打开的会话生效。</div>
@@ -1133,6 +1145,49 @@ function settingsModal() {
   const getPalette = bindSegmented('s-palette');
   const getLink = bindSegmented('s-link');
   const getSlr = state.platform === 'win32' ? bindSegmented('s-slr') : () => String(c.statuslineRefresh ?? 1);
+  // 手机远程配对面板：remoteSetEnabled 即时生效，不进下面"保存"的 setCfg 补丁
+  const remotePanel = $('#s-remote-panel');
+  const remoteQr = $('#s-remote-qr');
+  const remoteUrlEl = $('#s-remote-url');
+  function renderRemoteInfo(info) {
+    if (!info || !info.url) {
+      remoteQr.removeAttribute('src');
+      remoteUrlEl.textContent = '拿不到配对地址：无局域网 IPv4 或端口绑定失败（详见 cli-desk 日志 [remote]）';
+    } else {
+      remoteQr.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(info.qrSvg || '');
+      remoteUrlEl.textContent = info.url;
+    }
+    remotePanel.style.display = '';
+  }
+  async function refreshRemotePanel() {
+    try { renderRemoteInfo(await api.remotePairInfo()); }
+    catch (e) { remoteUrlEl.textContent = '获取配对信息失败：' + ((e && e.message) || e); remotePanel.style.display = ''; }
+  }
+  $('#s-remote').onchange = async e => {
+    const on = e.target.checked;
+    try {
+      await api.remoteSetEnabled(on);
+      if (on) await refreshRemotePanel();
+      else remotePanel.style.display = 'none';
+    } catch { remotePanel.style.display = 'none'; }
+  };
+  $('#s-remote-copy').onclick = () => {
+    const u = remoteUrlEl.textContent || '';
+    if (u.startsWith('http')) api.writeClipboard(u);
+  };
+  $('#s-remote-regen').onclick = async () => {
+    try { renderRemoteInfo(await api.remoteRegenerate()); }
+    catch (e) { remoteUrlEl.textContent = '重新生成失败：' + ((e && e.message) || e); }
+  };
+  // 真相在主进程：面板打开时用 remote:state 同步开关；已启用则直接拉配对信息展示
+  (async () => {
+    try {
+      const st = await api.remoteState();
+      const on = !!(st && st.enabled);
+      $('#s-remote').checked = on;
+      if (on) refreshRemotePanel();
+    } catch { }
+  })();
   $('#m-cancel').onclick = closeModal;
   $('#m-ok').onclick = async () => {
     const fontSize = Math.max(10, Math.min(24, parseInt($('#s-font').value, 10) || 14));
