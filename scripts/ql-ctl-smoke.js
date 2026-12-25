@@ -27,8 +27,10 @@ app.whenReady().then(async () => {
   // ctl handler 桩（模拟 main.js 真实 IPC；Task 5 只验注入/状态回路，control 真身在 Task 6 接）
   let stubState = { show: true, ownership: 'agent', taskName: 'task-alpha', pageTitle: 'ops 靶页' };
   ipcMain.on('ql-ctl-hello', e => { e.sender.send('ql-ctl-state', stubState); });
+  let lastAction = null; // ④b 确认条断言用：stopTask 只应在确认后发出
   ipcMain.on('ql-ctl-action', (e, p) => {
     const a = p && p.action;
+    lastAction = a;
     if (a === 'takeOver') stubState = Object.assign({}, stubState, { ownership: 'user' });
     if (a === 'handBack') stubState = Object.assign({}, stubState, { ownership: 'agent' });
     e.sender.send('ql-ctl-state', stubState);
@@ -69,6 +71,25 @@ app.whenReady().then(async () => {
   // ④ handBack 往返 → 遮罩回来
   await js("(() => { const b = [...document.querySelectorAll('#ql-bridge-bar button')].find(x => x.textContent.trim() === '归还 agent'); if (!b) return 'no-btn'; b.click(); return 'ok'; })()");
   await waitFor(async () => (await js("document.getElementById('ql-bridge-mask').style.display")) === 'block', 3000, 'mask back after handBack');
+
+  // ④b 停止任务=彻底取消：自绘小确认条二次确认（用户验收：原生 dialog 尺寸不可控；
+  // 且 showMessageBoxSync 返回数字，主进程解构 {response} 曾致确认按钮无效）
+  const clickStop = () => js("(() => { const b = [...document.querySelectorAll('#ql-bridge-bar button')].find(x => x.textContent.trim() === '停止任务'); if (!b) return 'no-btn'; b.click(); return 'ok'; })()");
+  lastAction = null; // 只看本段动作（④ 的 handBack 不算）
+  await clickStop();
+  await waitFor(async () => (await js("document.getElementById('ql-bridge-confirm').style.display")) === 'flex', 2000, 'confirm shown');
+  if (lastAction) fail('stopTask must not fire before confirm: ' + lastAction);
+  const confirmTxt = await js("document.getElementById('ql-bridge-confirm').textContent");
+  if (!confirmTxt.includes('task-alpha')) fail('confirm text missing taskName: ' + confirmTxt);
+  // 取消 → 收起 + 不发 stopTask
+  await js("document.querySelector('#ql-bridge-confirm [data-qlc=cancel]').click()");
+  await waitFor(async () => (await js("document.getElementById('ql-bridge-confirm').style.display")) === 'none', 2000, 'confirm hidden after cancel');
+  if (lastAction) fail('cancel must not fire stopTask: ' + lastAction);
+  // 再点停止 → 确认 → stopTask 发出
+  await clickStop();
+  await waitFor(async () => (await js("document.getElementById('ql-bridge-confirm').style.display")) === 'flex', 2000, 'confirm shown again');
+  await js("document.querySelector('#ql-bridge-confirm [data-qlc=ok]').click()");
+  await waitFor(async () => lastAction === 'stopTask', 2000, 'stopTask fired after confirm');
 
   // ⑤ 焦点探测（Electron 45，spec builder-note 遗留）：打印结果记入 ledger
   const view = qv._views.get('t1');

@@ -77,7 +77,43 @@ function build() {
   };
   el.takeBtn = mkBtn('接管', null, { background: BRAND });
   el.takeBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action: agentMode ? 'takeOver' : 'handBack' }); });
-  el.stopBtn = mkBtn('停止任务', 'stopTask', {});
+  // 停止任务=彻底取消（不可逆）：先弹自绘小确认条二次确认（用户验收：原生 dialog 尺寸不可控；
+  // 且 showMessageBoxSync 返回数字而非 {response}，主进程解构 bug 曾导致确认无效）
+  el.stopBtn = mkBtn('停止任务', null, {});
+  el.stopBtn.addEventListener('click', e => {
+    e.preventDefault(); e.stopPropagation();
+    if (el.confirmTxt) el.confirmTxt.textContent = `停止任务「${el.title.textContent}」？agent 页将彻底关闭，挂接页交还给你。`;
+    el.confirm.style.setProperty('display', 'flex', 'important');
+  });
+  el.confirm = mk('ql-bridge-confirm', st({
+    position: 'fixed', left: '50%', bottom: '62px', transform: 'translateX(-50%)',
+    'z-index': Z, display: 'none', 'align-items': 'center', gap: '8px',
+    background: 'rgba(24,24,27,0.96)', color: '#fff', padding: '8px 12px',
+    'border-radius': '10px', 'box-shadow': '0 4px 16px rgba(0,0,0,0.4)',
+    font: '12px/1.5 system-ui, sans-serif', 'max-width': '86vw',
+  }));
+  el.confirmTxt = document.createElement('span');
+  el.confirmTxt.setAttribute('style', st({ opacity: '0.9' }));
+  const cBtn = (label, action, extra) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.setAttribute('data-qlc', action);
+    b.setAttribute('style', st(Object.assign({
+      background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none',
+      'border-radius': '999px', padding: '4px 10px', cursor: 'pointer',
+      font: '12px system-ui, sans-serif', 'white-space': 'nowrap', flex: 'none',
+    }, extra || {})));
+    b.addEventListener('click', ev => {
+      ev.preventDefault(); ev.stopPropagation();
+      el.confirm.style.setProperty('display', 'none', 'important');
+      if (action === 'ok') ipcRenderer.send('ql-ctl-action', { action: 'stopTask' });
+    });
+    el.confirm.appendChild(b);
+    return b;
+  };
+  el.confirm.appendChild(el.confirmTxt);
+  cBtn('取消', 'cancel');
+  cBtn('停止', 'ok', { background: '#e5484d' }); // 危险色：不可逆操作
   // 一次性轻提示（首次被拦点击弹，2.5s 自隐，每文档一次）
   el.toast = mk('ql-bridge-toast', st({
     position: 'fixed', left: '50%', bottom: '64px', transform: 'translateX(-50%)',
@@ -136,7 +172,7 @@ ipcRenderer.on('ql-bridge-busy', (_e, on) => { busy = !!on; applyBusy(); });
 
 function teardown() {
   if (keyBlocker) { document.removeEventListener('keydown', keyBlocker, true); keyBlocker = null; }
-  for (const k of ['mask', 'glow', 'bar', 'toast']) {
+  for (const k of ['mask', 'glow', 'bar', 'toast', 'confirm']) {
     const n = el[k];
     if (n && n.parentNode) n.parentNode.removeChild(n);
   }
