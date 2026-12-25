@@ -170,3 +170,31 @@ test('ctlStatus：带 taskId（main 反查任务用，免重名歧义）', () =>
   c.attachPage(taskId, 'a1', 'agent');
   assert.strictEqual(c.ctlStatus('a1').taskId, taskId);
 });
+test('handoverUserPage：挂接到最近存活的任务（跳过 finished），ownership 翻 agent', () => {
+  const c = createQlControl();
+  const a = c.createTask('A', 'term').taskId;
+  const b = c.createTask('B', 'term').taskId;
+  c.finishTask(b, []); // B 已结束
+  const r = c.handoverUserPage('u1');
+  assert.ok(r.ok);
+  assert.strictEqual(r.flip, true);
+  const st = c.ctlStatus('u1');
+  assert.strictEqual(st.taskId, a); // 最近存活 = A
+  assert.strictEqual(st.ownership, 'agent');
+  const cc = c.createTask('C', 'term').taskId; // 再建一个存活任务
+  c.handoverUserPage('u2');
+  assert.strictEqual(c.ctlStatus('u2').taskId, cc); // 最近存活 = C（创建序最后）
+});
+test('handoverUserPage：无存活任务拒绝（定格文案）；已挂接页幂等', () => {
+  const c = createQlControl();
+  const a = c.createTask('A', 'term').taskId;
+  c.finishTask(a, []);
+  const r = c.handoverUserPage('u1');
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.error, '没有进行中的任务，无法交给 agent');
+  c.createTask('B', 'term');
+  const r2 = c.handoverUserPage('u2');
+  assert.ok(r2.ok && r2.flip === true);
+  const r3 = c.handoverUserPage('u2'); // 已是任务页：幂等不翻
+  assert.ok(r3.ok && r3.flip === false);
+});

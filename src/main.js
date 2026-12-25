@@ -1149,6 +1149,13 @@ ipcMain.handle('ql:view-close', (_e, { tabId }) => {
     if (r.ok) pushQlCtlState(tabId); // releasePage 效应：遮罩/条消失 + 标签转用户态
   }
 });
+// 右键「交给 agent」（用户验收③）：用户网页页挂到最近存活任务（control.handoverUserPage）。
+// 成功推 ctl-state → 渲染进程置 inTask+agent 样式；页面遮罩/底条与焦点随 pushQlCtlState 同步。
+ipcMain.handle('ql:tab-handover', (_e, { tabId }) => {
+  const r = ensureQlControl().handoverUserPage(tabId);
+  if (r.ok) pushQlCtlState(tabId);
+  return r;
+});
 // 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程按帧插值（open 220ms / close 300ms），
 // 与 CSS panel-in/panel-out 同一条 cubic-bezier（ql-geometry.easeSwift）；新请求即取消旧插值。
 ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {

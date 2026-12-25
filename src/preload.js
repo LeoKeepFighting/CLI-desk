@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('api', {
   qlViewShow: opts => ipcRenderer.send('ql:view-show', opts),
   qlViewNav: opts => ipcRenderer.send('ql:view-nav', opts),
   qlViewClose: opts => ipcRenderer.invoke('ql:view-close', opts),
+  qlTabHandover: opts => ipcRenderer.invoke('ql:tab-handover', opts),
   qlViewAnim: opts => ipcRenderer.send('ql:view-anim', opts),
   onQlEvent: cb => ipcRenderer.on('ql:event', (_e, ev) => cb(ev)),
   qlDiag: msg => ipcRenderer.send('ql:diag', msg),

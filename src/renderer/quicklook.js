@@ -5,7 +5,7 @@
 // 速览窗：右侧面板顶部的一排标签，网页和文件都在这里看。
 //  - 网页：用户标签 = 主进程 WebContentsView 内嵌渲染；agent 标签 = ego 窗口 attach（本期保留，计划③拆除）
 //  - 文件：图片 / Markdown / 代码 / PDF，用现有的预览渲染
-// 收起速览窗不会关掉标签；单个标签的 × 才是关闭。
+// 收起速览窗不会关掉标签；× 关普通标签、收起任务页（进后台角标）；标签右键菜单：「关闭」=真销毁、「交给 agent」=挂到存活任务。
 // ==========================================================================
 
 const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false };
@@ -57,13 +57,13 @@ function qlActivate(it) {
   qlRenderTabs();
 }
 
-function qlCloseItem(it) {
-  qlDiag('[close-item] ' + (it && it.hwnd) + ' agent=' + !!(it && it.agent) + ' title=' + (it && qlTitle(it)));
+function qlCloseItem(it, force) { // force=true（右键「关闭」）：跳过「收起」分支，真销毁
+  qlDiag('[close-item] ' + (it && it.hwnd) + ' force=' + !!force + ' agent=' + !!(it && it.agent) + ' title=' + (it && qlTitle(it)));
   // agent 任务页（inTask：agent-tab 或被 ctl-state 挂接的页）：× = 收起——隐藏 view +
   // 进后台列表，任务不杀；彻底关闭走后台浮层的「关闭」（ql:view-close）。用 inTask 而不用
   // it.agent 判定：接管期间 ownership 翻 user（it.agent=false）也仍是任务页，× 不得销毁。
   // 用户自己开的网页标签（无 inTask）才直接销毁。
-  if (isWebTab(it) && it.inTask) {
+  if (!force && isWebTab(it) && it.inTask) {
     api.qlViewShow({ tabId: it.id, visible: false });
     qlToBackgroundView(it); // 含 splice/激活接管/浮层刷新（与桥 tab.close 同一函数）
     return;
@@ -73,7 +73,7 @@ function qlCloseItem(it) {
   ql.items.splice(idx, 1);
   if (isWebTab(it)) api.qlViewClose({ tabId: it.id }); // 用户网页标签：直接销毁 view
   else if (it.kind === 'web' && it.hwnd) {
-    if (it.agent) qlToBackground(it); // agent 标签：只隐藏窗口、进后台列表，不杀任务
+    if (it.agent && !force) qlToBackground(it); // agent 标签 ×：只隐藏窗口、进后台列表，不杀任务；force=真关闭（WM_CLOSE）
     else api.qlClose(it.hwnd);
   }
   if (ql.activeId === it.id) {
@@ -107,7 +107,7 @@ function qlRenderBgPop() {
   if (!pop) return;
   if (!ql.bgOpen || !ql.bg.length) { pop.classList.remove('open'); pop.innerHTML = ''; return; }
   pop.innerHTML = `<div class="ql-bg-head">后台窗口<span>agent 开着，只是收起了标签；任务不会被关闭</span></div>` +
-    ql.bg.map(b => `<div class="ql-bg-item" data-qbr="${esc(bgKey(b))}">${icon('bot', 14)}<span class="pv-tab-text">${esc(b.title)}</span><span class="ql-bg-restore">恢复</span><span class="ql-bg-kill" data-qbkill="${esc(bgKey(b))}" title="彻底关闭这个窗口（agent 任务会结束）">关闭</span></div>`).join('');
+    ql.bg.map(b => `<div class="ql-bg-item" data-qbr="${esc(bgKey(b))}" title="点击恢复：重新显示窗口并贴回面板">${icon('bot', 14)}<span class="pv-tab-text">${esc(b.title)}</span><span class="ql-bg-kill" data-qbkill="${esc(bgKey(b))}" title="彻底关闭这个窗口（agent 任务会结束）">关闭</span></div>`).join('');
   pop.classList.add('open');
   pop.querySelectorAll('[data-qbr]').forEach(el => { el.onclick = () => qlRestoreBg(el.dataset.qbr); });
   pop.querySelectorAll('[data-qbkill]').forEach(el => { el.onclick = e => { e.stopPropagation(); qlKillBg(el.dataset.qbkill); }; });
@@ -440,6 +440,56 @@ document.querySelector('#side-panel').addEventListener('auxclick', e => {
   const t = e.target.closest('[data-ql]');
   if (t && e.button === 1) { const it = ql.items.find(i => i.id === t.dataset.ql); if (it) qlCloseItem(it); }
 });
+
+// ---------------- 标签右键菜单（用户验收③）：「关闭」=真销毁 / 「交给 agent」=挂到存活任务 ----------------
+// 与 × 的语义区分：× 对任务页是收起（进后台角标、任务不死）；右键「关闭」是真销毁
+// （网页进程销毁 / 原生窗口 WM_CLOSE，任务中的页会移出任务）。「交给 agent」仅未挂接的用户网页页。
+let qlCtxItem = null;
+function qlCtxMenuShow(it, x, y) {
+  qlCtxItem = it;
+  let m = document.querySelector('#ql-ctx-menu');
+  if (!m) { m = document.createElement('div'); m.id = 'ql-ctx-menu'; document.body.appendChild(m); }
+  const handover = isWebTab(it) && !it.inTask;
+  m.innerHTML =
+    (handover ? `<div class="ql-ctx-item" data-qlctx="handover">${icon('bot', 14)}<span>交给 agent</span></div>` : '') +
+    `<div class="ql-ctx-item danger" data-qlctx="destroy" title="真销毁：直接关掉网页进程/窗口${it.inTask ? '，任务中的页会移出任务' : ''}">${icon('x', 14)}<span>关闭</span></div>`;
+  m.style.display = 'block';
+  const r = m.getBoundingClientRect(); // 先显示再量尺寸，防溢出视口右/下缘
+  m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
+  m.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+  m.querySelectorAll('[data-qlctx]').forEach(el => {
+    el.onclick = e => {
+      e.stopPropagation();
+      const act = el.dataset.qlctx; const it0 = qlCtxItem;
+      qlCtxMenuHide();
+      if (act === 'handover') qlCtxHandover(it0); else qlCtxDestroy(it0);
+    };
+  });
+}
+function qlCtxMenuHide() { qlCtxItem = null; const m = document.querySelector('#ql-ctx-menu'); if (m) m.style.display = 'none'; }
+async function qlCtxHandover(it) {
+  if (!it) return;
+  const r = await api.qlTabHandover({ tabId: it.id });
+  if (!r || r.ok !== true) toast((r && r.error) || '交给 agent 失败');
+  // 成功：main 推 ctl-state（taskName+show:true）→ 本标签置 inTask+agent 样式，页面遮罩/底条随之出现
+}
+function qlCtxDestroy(it) {
+  if (!it) return;
+  // 在后台列表里的一并移除（真销毁，不留幽灵条目）
+  const k = String(it.hwnd != null ? it.hwnd : it.id);
+  const bi = ql.bg.findIndex(b => bgKey(b) === k);
+  if (bi >= 0) { ql.bg.splice(bi, 1); qlRenderBgPop(); }
+  qlCloseItem(it, true); // force：跳过收起分支，真销毁
+}
+document.addEventListener('contextmenu', e => {
+  const t = e.target.closest('#side-panel [data-ql]');
+  if (!t) { qlCtxMenuHide(); return; } // 右键别处：收菜单、不拦默认行为
+  e.preventDefault();
+  const it = ql.items.find(i => String(i.id) === t.dataset.ql);
+  if (it) qlCtxMenuShow(it, e.clientX, e.clientY);
+}, true);
+document.addEventListener('click', e => { if (qlCtxItem && !e.target.closest('#ql-ctx-menu')) qlCtxMenuHide(); }, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && qlCtxItem) qlCtxMenuHide(); });
 const syncToggle = () => $('#btn-ego').classList.toggle('on', panel.open);
 panel.onOpened = () => { qlRenderTabs(); requestAnimationFrame(syncToggle); };
 panel.onNew = qlNewStart;
@@ -527,10 +577,11 @@ api.onQlEvent(ev => {
     // ownership 变化：用户页被翻转 → 加 bot 图标（任务名/标题不动）；释放 → 回用户态
     const it = ql.items.find(i => i.id === ev.tabId);
     if (!it) return;
-    it.agent = ev.ownership === 'agent';
     // inTask：任务页标记（× = 收起）。任务结束（show:false）后保留页回普通标签，× 直接关闭
     if (ev.show === false) it.inTask = false;
     else if (ev.taskName) it.inTask = true;
+    // 任务页恒显 agent 样式（用户验收①）：接管期间 ownership=user 也不得变回普通样式，避免与用户标签混淆
+    it.agent = it.inTask ? true : ev.ownership === 'agent';
     qlRenderTabs();
   } else if (ev.type === 'title') {
     const it = ql.items.find(i => i.hwnd === ev.hwnd);

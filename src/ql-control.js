@@ -54,6 +54,21 @@ function createQlControl() {
     byTab.get(tabId).page.ownership = 'agent';
     return { ok: true, flip: true };
   }
+  // 右键「交给 agent」（用户验收③）：把用户网页页挂到最近存活的 ready/user_control 任务
+  // （tasks Map 序=创建序，取最后一个存活）。已是活任务页 → 幂等不翻；所属任务已结束 →
+  // 拒绝（control 不支持跨任务移页）。无存活任务 → 定格文案。
+  function handoverUserPage(tabId) {
+    const e = byTab.get(tabId);
+    if (e) {
+      const t = findTask(e.taskId);
+      if (t && (t.state === 'ready' || t.state === 'user_control')) return { ok: true, flip: false };
+      return { ok: false, error: '该页所属任务已结束，无法再交给 agent' };
+    }
+    let t = null;
+    for (const cand of tasks.values()) if (cand.state === 'ready' || cand.state === 'user_control') t = cand;
+    if (!t) return { ok: false, error: '没有进行中的任务，无法交给 agent' };
+    return linkUserPage(tabId, t.id);
+  }
 
   // 门控：所有 agent 命令先过这里；通过是唯一放行路径
   function agentGate(tabId) {
@@ -163,7 +178,7 @@ function createQlControl() {
   function listTasks() {
     return [...tasks.values()].map(t => ({ id: t.id, name: t.name, termId: t.termId, state: t.state }));
   }
-  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
+  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, handoverUserPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
 }
 
 module.exports = { createQlControl };
