@@ -97,7 +97,7 @@ function closePanel() {
     if (panel.open) return; // 动画途中被重新打开：新流程已接管，不收起
     finish();
   };
-  const t = setTimeout(fin, 260); // 兜底：animationend 没来也收
+  const t = setTimeout(fin, 360); // 兜底：animationend 没来也收（panel-out .3s + 余量）
   el.addEventListener('animationend', fin);
 }
 

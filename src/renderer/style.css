@@ -606,7 +606,7 @@ body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-sel
   animation: panel-in .22s var(--ease-swift);
 }
 @keyframes panel-in { from { opacity: 0; transform: translateX(14px); } }
-#side-panel.panel-out { animation: panel-out .22s var(--ease-swift) forwards; }
+#side-panel.panel-out { animation: panel-out .3s var(--ease-swift) forwards; }
 @keyframes panel-out { to { opacity: 0; transform: translateX(14px); } }
 .pv-head { height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); }
 .pv-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }

@@ -267,12 +267,16 @@ function qlPlace() {
   api.qlAnchor(it.hwnd, { right: innerWidth - r.right, top: r.top, bottom: innerHeight - r.bottom, width: r.width });
 }
 // 活动 view 标签的 bounds = 当前槽位 rect；0 尺寸（面板收起/未布局）不发，view 保持原 bounds
+let qlLastBoundsLog = '';
 function qlSyncBounds(it) {
   const slot = document.querySelector('#side-panel .web-slot');
   if (!slot) return;
   const r = slot.getBoundingClientRect();
   if (!r.width || !r.height) return;
-  api.qlViewBounds({ tabId: it.id, rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
+  const rect = { x: r.left, y: r.top, width: r.width, height: r.height };
+  const s = JSON.stringify(rect);
+  if (s !== qlLastBoundsLog) { qlLastBoundsLog = s; qlDiag('[bounds] ' + s); } // 诊断：拖宽错位排查
+  api.qlViewBounds({ tabId: it.id, rect });
 }
 // 槽位布局矩形：临时去掉 #side-panel 的 animation，避开 panel-in/panel-out 的 translateX(14px) 对 getBoundingClientRect 的干扰
 function qlSlotRect() {
@@ -311,10 +315,11 @@ window.addEventListener('mouseup', () => {
   if (!qlDragActive) return;
   qlDragActive = false;
   const it = qlActive();
+  qlDiag('[bounds-force] drag-end active=' + (it ? it.id + (it.view ? ':view' : ':other') : 'null') + ' panel=' + panel.open);
   if (it && isWebTab(it) && panel.open) {
     qlSyncBounds(it);
     const r = qlSlotRect();
-    if (r) qlDiag('[bounds-force] ' + JSON.stringify(r));
+    if (r) qlDiag('[bounds-force] rect=' + JSON.stringify(r));
   }
 });
 

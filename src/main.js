@@ -992,7 +992,13 @@ function ensureQlViews() {
   return qlViews;
 }
 ipcMain.handle('ql:view-open', (_e, { tabId, url }) => { const q = ensureQlViews(); if (q) q.open(tabId, url); });
-ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => { const q = ensureQlViews(); if (q) q.setBounds(tabId, rect); });
+ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => {
+  const q = ensureQlViews();
+  if (!q) return;
+  q.setBounds(tabId, rect);
+  const v = q._views.get(tabId); // 诊断：拖宽错位排查——收到的 rect 与实际生效的 bounds 对照
+  qlDiag('[bounds-applied] tab=' + tabId + ' sent=' + JSON.stringify(rect) + ' actual=' + JSON.stringify(v ? v.getBounds() : null));
+});
 ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); });
 ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if (q) q.nav(tabId, n); });
 ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); if (q) q.close(tabId); });
@@ -1010,7 +1016,7 @@ ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
   q.setBounds(tabId, a); // 起跑位与 CSS 动画起点一致
   qlDiag('[view-anim] ' + action + ' tab=' + tabId);
   const t0 = Date.now();
-  const D = 220;
+  const D = action === 'close' ? 300 : 220; // 关闭滑出放慢一点（用户验收反馈）；开启保持 220 与 panel-in 同步
   qlAnimTimer = setInterval(() => {
     const t = Math.min(1, (Date.now() - t0) / D);
     q.setBounds(tabId, interpolateRect(a, b, easeSwift(t)));
