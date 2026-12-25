@@ -1455,8 +1455,16 @@ function strataUpdateHTML(u) {
 const strataHasUpdate = c => !!(c.control && c.control.status === 'available') || (Array.isArray(c.shape_engines) && c.shape_engines.some(e => e && e.status !== 'current'));
 
 function strataPanelHTML(d) {
+  // 版本行纯本地读(versions 来自主进程,引擎版本 server 自报),feed 挂了也显示
+  const v = d.versions || {};
+  const engV = (d.metrics && d.metrics.engine && d.metrics.engine.version) || '';
+  const ctlTxt = v.controlRunning && v.controlInstalled && v.controlRunning !== v.controlInstalled
+    ? `Control ${v.controlRunning}→已装 ${v.controlInstalled}`
+    : `Control ${v.controlInstalled || v.controlRunning || '—'}`;
+  const verTxt = (engV || v.controlInstalled || v.controlRunning) ? `引擎 ${engV || '—'} · ${ctlTxt}` : '';
   const head = `<div class="svc-head"><span class="svc-title">Strata</span>
     <span class="svc-sub">${esc((d.metrics && d.metrics.engine && d.metrics.engine.model) || '')}</span>
+    ${verTxt ? `<span class="svc-sub">${esc(verTxt)}</span>` : ''}
     <button class="btn btn-secondary" data-svc-start="strata">启动</button>
     <button class="btn btn-secondary" data-svc-stop="strata">停止</button></div>`;
   // 更新区只在 Windows 渲染;state 是全局会话状态(sessions:get 带回 platform)

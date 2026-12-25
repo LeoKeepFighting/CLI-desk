@@ -335,6 +335,25 @@ const hindsightOrphan = snap => snap.strata.state === 'down' && snap.hindsight.s
 
 // ---------- Strata 更新(手动检查/执行,面板按钮触发) ----------
 const STRATA_CLI = 'C:\\Users\\LeoD\\AppData\\Local\\Strata\\terminal\\current\\bin\\strata.cmd';
+// 本地版本显示(不走网络、不依赖 feed):running = terminal/current 指向的 Control 代码版本;
+// installed = components/control/active.json 记录的已装版本(更新装的那个);引擎版本由 server 自报 metrics
+const STRATA_CONTROL_DIR = 'E:\\Strata\\components\\control';
+function localVersions() {
+  const out = { controlRunning: '', controlInstalled: '' };
+  try {
+    const terminal = path.resolve(path.dirname(STRATA_CLI), '..', '..');
+    out.controlRunning = fs.readFileSync(path.join(terminal, 'current', 'VERSION'), 'utf8').trim();
+  } catch { }
+  try {
+    out.controlInstalled = String(JSON.parse(fs.readFileSync(path.join(STRATA_CONTROL_DIR, 'active.json'), 'utf8')).version || '');
+  } catch {
+    try {
+      const dirs = fs.readdirSync(STRATA_CONTROL_DIR).filter(d => /^\d+\.\d+\.\d+$/.test(d)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      out.controlInstalled = dirs[0] || '';
+    } catch { }
+  }
+  return out;
+}
 // --output json 的 stdout 可能夹杂讯行:从第一个 { 起解析,失败返回 null
 function parseUpdateCheck(text) {
   const s = String(text || '');
@@ -382,4 +401,4 @@ function runStrataUpdate(args, { spawnImpl, killTreeImpl, env, timeoutMs = 90000
   });
 }
 
-module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, STRATA_CLI, parseUpdateCheck, updateAvailable, runStrataUpdate };
+module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, STRATA_CLI, parseUpdateCheck, updateAvailable, runStrataUpdate, localVersions };

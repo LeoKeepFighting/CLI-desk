@@ -689,6 +689,7 @@ async function svcDetail(which) {
     return {
       metrics: await fetchJson('http://127.0.0.1:8080/metrics'),
       status: await fetchJson('http://127.0.0.1:8080/status'),
+      versions: services.localVersions(),
       log: logPath ? services.readTail(logPath) : '',
       update: { checking: strataUpdate.checking, check: strataUpdate.check, checkError: strataUpdate.checkError, checkTime: strataUpdate.checkTime, updating: strataUpdate.updating, output: strataUpdate.output, result: strataUpdate.result, progress: strataUpdate.progress, stage: strataUpdate.stage },
     };
