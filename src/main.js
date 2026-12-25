@@ -1366,8 +1366,9 @@ ipcMain.on('ql:flyout-report', (_e, rep) => {
   if (want) {
     const ok = f.enter(String(rep.tabId), rep.panelW, kind, rep.theme);
     try { win.webContents.send('ql:flyout-state', { active: ok, tabId: String(rep.tabId) }); } catch { }
-  } else if (f.isActive()) {
-    f.exit();
+  } else {
+    if (f.isActive()) f.exit();
+    // 回执必达：渲染进程"预隐藏面板"等这帧恢复（悬浮起不来/最大化停靠时面板不能卡在隐藏态）
     try { win.webContents.send('ql:flyout-state', { active: false }); } catch { }
   }
 });

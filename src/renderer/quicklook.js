@@ -214,6 +214,9 @@ function qlShowView(it) {
     onResize: qlPlace,
     onClose: () => { api.qlViewShow({ tabId: it.id, visible: false }); },
   });
+  // 窗口化：面板当帧即隐藏（不等主进程回执），主窗不再闪内开画面；
+  // 回执必达（main 对每次 report 都回 state），悬浮起不来会自动恢复显示
+  if (ql.flyoutGate) qlPreHidePanel();
   // 第一栏(用户验收 2026-12-25 第二轮):不显示窗口名;后退/前进/刷新放左边(复用 title 槽,flex:1 顶左);
   // 缩放挪到原 actions 位(右侧),译/复制跟在其后;toolbar 空置自动隐藏(:empty)
   const titleSlot = ui.name.parentNode;
@@ -365,7 +368,9 @@ function qlNewStart() {
   qlActivate(it);
 }
 async function qlShowStart(it) {
+  ql.flyoutGate = !ql.winMax; // 与 qlShowView 同闸门：开始页也要压内开闪帧（第七轮）
   const ui = openPanel('start', {});
+  if (ql.flyoutGate) qlPreHidePanel(); // 窗口化：面板当帧隐藏，等悬浮窗接管
   ui.name.textContent = '速览窗';
   ui.meta.textContent = '看网页、看文件';
   ui.actions.innerHTML = '';
@@ -549,6 +554,10 @@ document.addEventListener('click', e => {
 // ---------- 速览悬浮窗（用户验收 2026-12-25 第五轮）----------
 // 悬浮态主窗面板隐藏但活着：状态单一来源仍在这里，外壳(shell)是哑镜像——
 // 点击回传此处合成点击隐藏 DOM 执行，所有既有 handler 原样复用。
+function qlPreHidePanel() { // 预隐藏：openPanel 当帧收起主窗面板（防内开闪帧），回执 false 时由 onFlyoutState 恢复
+  $('#side-panel').classList.add('hidden');
+  $('#panel-resizer')?.classList.add('hidden');
+}
 function qlApplyFlyoutHidden() {
   const el = $('#side-panel');
   if (ql.flyout && panel.open) { // 只加不减：hidden 的移除归 openPanel/closePanel/退悬浮 生命周期

@@ -10,6 +10,7 @@ let lastStartKey = ''; // 开始页数据未变不重建：保输入框焦点/�
 function renderStart(s) {
   const box = $('#shell-start');
   if (!s.startActive) { box.classList.add('hidden'); box.innerHTML = ''; lastStartKey = ''; return; }
+  box.classList.remove('hidden'); // 第七轮白屏根因：漏了这行，开始页渲染了也永远 display:none
   const key = JSON.stringify([s.files, s.urls]);
   if (key === lastStartKey) return;
   lastStartKey = key;
