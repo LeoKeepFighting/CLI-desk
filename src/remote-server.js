@@ -164,7 +164,8 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
   // 手机要先按会话真实尺寸摆好终端再收流，否则桌面宽度的流在窄视口里错位，验收#5）→
   // 二进制帧发回放（非空才发）→ 文本帧 {"t":"ready"} → 之后广播实时二进制帧。
   // 会话尺寸变化（桌面窗口缩放）时经 broadcastSize 发同款 size 帧。
-  // 客户端→服务端只认文本 JSON {"t":"input","data":string} → ctx.writeInput；其他一律忽略。
+  // 客户端→服务端只认文本 JSON {"t":"input","data":string} → ctx.writeInput、
+  // {"t":"scroll","lines":n} → ctx.scrollInput（TUI 屏内绘制、scrollback 恒空，滚动必须走滚轮序列）；其他一律忽略。
 
   function subscribe(termId, ws) {
     if (!subs.has(termId)) subs.set(termId, new Set());
@@ -198,6 +199,12 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
         try { m = JSON.parse(String(data)); } catch { return; }
         if (m && m.t === 'input' && typeof m.data === 'string') {
           try { ctx.writeInput(termId, m.data); } catch (e) { log('writeInput err: ' + ((e && e.message) || e)); }
+        } else if (m && m.t === 'scroll') {
+          // 手机滑动滚动：lines>0 看更新（滚轮下），<0 回历史（滚轮上）；单条钳制 ±50，非法忽略
+          const n = Math.max(-50, Math.min(50, Math.trunc(Number(m.lines)) || 0));
+          if (n && ctx.scrollInput) {
+            try { ctx.scrollInput(termId, n); } catch (e) { log('scrollInput err: ' + ((e && e.message) || e)); }
+          }
         }
       });
       ws.on('close', () => unsubscribe(termId, ws));

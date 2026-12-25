@@ -252,13 +252,24 @@
       sessCols = cols; sessRows = rows;
     }
 
-    // 触摸滚动（验收#2）：xterm 不支持触摸手势滚动，单指竖划 = 滚动历史。
+    // 触摸滚动（验收#2 二轮修复）：实测 Claude TUI 在屏幕区域内绘制、终端 scrollback 恒空，
+    // 本地 scrollLines 无效；真正的滚动=TUI 收滚轮事件后内部重绘（桌面滚轮即此通路）。
+    // 单指竖划改为发 {"t":"scroll"} 给服务端合成 SGR 滚轮序列写 PTY；60ms 节流、其间累积批量。
     // preventDefault 拦 iOS 页面回弹与合成鼠标事件；代价是手机端触摸选中失效（选中阅读在桌面做）。
-    let tY = null, tX = null, tAcc = 0;
+    let tY = null, tX = null, tAcc = 0, lastScrollSend = 0, pendingScroll = 0;
     const rowH = () => {
       const r = host.querySelector('.xterm-rows > div');
       const h = r ? r.getBoundingClientRect().height : 0;
       return h > 4 ? h : 16;
+    };
+    const flushScroll = () => {
+      const n = pendingScroll;
+      pendingScroll = 0;
+      if (!n) return;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ t: 'scroll', lines: n }));
+        lastScrollSend = Date.now();
+      }
     };
     host.addEventListener('touchstart', e => {
       if (e.touches.length === 1) { tY = e.touches[0].clientY; tX = e.touches[0].clientX; tAcc = 0; }
@@ -266,16 +277,20 @@
     host.addEventListener('touchmove', e => {
       if (tY == null || e.touches.length !== 1) return;
       const y = e.touches[0].clientY, x = e.touches[0].clientX;
-      tAcc += tY - y; // 手指上移为正 → scrollLines 正值（朝更新的内容）
+      tAcc += tY - y; // 手指上移为正 → lines 正（朝更新内容，滚轮下 65）
       tY = y;
       const h = rowH();
       const lines = Math.trunc(tAcc / h);
-      if (lines !== 0) { tAcc -= lines * h; if (term) term.scrollLines(lines); }
+      if (lines !== 0) {
+        tAcc -= lines * h;
+        pendingScroll += lines;
+        if (Date.now() - lastScrollSend > 60) flushScroll();
+      }
       if (tX != null && host.scrollWidth > host.clientWidth) host.scrollLeft += tX - x; // 超宽会话横向平移兜底（验收#5）
       tX = x;
       e.preventDefault();
     }, { passive: false });
-    const endTouch = () => { tY = null; tX = null; tAcc = 0; };
+    const endTouch = () => { tY = null; tX = null; tAcc = 0; flushScroll(); };
     host.addEventListener('touchend', endTouch);
     host.addEventListener('touchcancel', endTouch);
     rzHandler = () => {

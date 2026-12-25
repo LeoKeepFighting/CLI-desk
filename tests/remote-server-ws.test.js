@@ -111,6 +111,21 @@ test('broadcastSize → 只发该 termId 的订阅者', () => withServer(fakeCtx
   b.ws.close();
 }));
 
+test('WS scroll 消息 → ctx.scrollInput 收到 lines（服务端钳制 ±50，非法忽略）', () => {
+  const scrolls = [];
+  return withServer(fakeCtx({ scrollInput: (id, lines) => scrolls.push([id, lines]) }), async url => {
+  const { ws } = await openOk(wsBase(url), 'termId=r1&k=tok');
+  ws.send(JSON.stringify({ t: 'scroll', lines: 5 }));
+  ws.send(JSON.stringify({ t: 'scroll', lines: 999 }));
+  ws.send(JSON.stringify({ t: 'scroll', lines: -3 }));
+  ws.send(JSON.stringify({ t: 'scroll' }));
+  ws.send(JSON.stringify({ t: 'scroll', lines: 'x' }));
+  await sleep(300);
+  assert.deepEqual(scrolls, [['r1', 5], ['r1', 50], ['r1', -3]]);
+  ws.close();
+  });
+});
+
 test('k 不对 → 升级被拒 401', () => withServer(fakeCtx(), async url => {
   const msg = await openRejected(wsBase(url), 'termId=r1&k=bad');
   assert.match(msg, /401/);

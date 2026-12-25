@@ -408,7 +408,7 @@ ipcMain.handle('pty:kill', (_e, termId) => {
 const { createRing } = require('./remote-ring');
 const { createRemoteServer } = require('./remote-server');
 const { qrSvg } = require('./remote-qr');
-const { lastSnippet, pickLanIp, allocTermId, pairUrl } = require('./remote-util');
+const { lastSnippet, pickLanIp, allocTermId, pairUrl, wheelSeq } = require('./remote-util');
 const { createSerial } = require('./remote-serial');
 let remoteServer = null;
 let remoteStarting = null;   // start() promise，pair-info 等待用
@@ -492,6 +492,15 @@ function buildRemoteCtx() {
       }));
     },
     hasSession: termId => terms.has(termId),
+    scrollInput: (termId, lines) => {
+      // 手机滑动 = 合成 SGR 滚轮序列直写 PTY（与桌面滚轮→TUI 内部滚动同通路，验收#2 二轮）。
+      // 不追加 \r（滚动不是输入提交）；单段原子写入，不经串行队列（无两步交错问题）。
+      const t = terms.get(termId);
+      if (!t) return;
+      const s = wheelSeq(lines, (t.size || {}).cols, (t.size || {}).rows);
+      if (!s) return;
+      try { t.proc.write(s); } catch (e) { remoteLog('scroll err: ' + e.message); }
+    },
   };
 }
 // TUI 就绪后注入（哨兵模式复制自 scheduleAutoContinue 的核心，去掉重启 marker 轮询；
