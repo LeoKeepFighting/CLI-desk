@@ -140,3 +140,22 @@ test('interpolateRect endpoints and midpoint', () => {
 - [ ] **Step 4: main.js `ql:view-anim` handler** — 按 Interfaces 实现插值循环与取消；bounds 仍经 `slotToViewBounds` clamp（防 from/to 越界）。
 - [ ] **Step 5: 手动验收** — 开/关速览窗各三次：网页与面板框同速滑入滑出、无跳变；网页全程不透明（原生 view 无 alpha，符合 spec）；动画期间拖 resizer 不炸（插值取消路径）。
 - [ ] **Step 6: Commit** — `git add -- src/renderer/style.css src/renderer/panel.js src/main.js && git commit -m "feat: 速览窗开合动画对称 + 网页跟随滑动（主进程插值）" -- src/renderer/style.css src/renderer/panel.js src/main.js` 后推 origin/main。
+---
+
+## 遗留事项（最终审查 deferred + 验收后续，2026-12-25 收尾迁移）
+
+> 原 ledger `.superpowers/sdd/2026-12-25-quicklook-embedded-view-layer/` 随收尾删除，持久内容迁至此。计划①（View 层）2026-12-25 用户验收全部通过（含三轮复测），测试 44/44，已推 origin/main。
+
+**待最终确认后移除（计划①自身收尾）：**
+- 拖宽错位诊断埋点：渲染端 `[bounds]`（节流）/ `[bounds-force] drag-end`（quicklook.js）+ 主进程 `[bounds-applied]`（main.js ql:view-bounds handler）。用户第三轮复测"暂无发现错误，以后出现再告诉你"——待彻底确认不再现后删除（日志 E:\Workstation\99-temp\ql-diag.log，1MB 轮转）。
+
+**计划②③待办（接管桥 / ego 拆除）：**
+- `ql:view-open` URL scheme 白名单（防御深度，仅放行 http/https）。
+- 隐藏 view（QL_MAX_WEB=8 淘汰后仍驻留）无 throttle/销毁策略——重评内存策略。
+- 删 preload.qlOpenWeb 死代码；渲染端 pv-miss 死分支清理（ego 遗留）。
+- back/forward 按钮无 disabled 态（主进程 nav 已有 canGo 守卫，UI 态未做）。
+- pv-miss loading/error 文案被 view 盖住（ego 版同款既有行为，非回归）——计划③清理。
+- 新文件缺末尾换行（风格，deferred #7）。
+- agent 标签全链路验证：watcher/认领代码计划①未动，计划②真实开 agent 页面时一并验证（两个遗留"新标签页 - ego"隐藏窗口 hwnd 197116/262332 可用）。
+
+**已定格的动画参数（用户 2026-12-25 确认"这个速度可以"，勿再调）：** 开启滑入 220ms；关闭=面板框 .22s 淡出 + 网页滑出 300ms 独立播完，view 隐藏由 closePanel CLOSE_TOTAL=330ms 门控。
