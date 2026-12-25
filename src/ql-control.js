@@ -1,0 +1,155 @@
+'use strict';
+// 速览接管桥：任务注册表 + 控制状态机（计划② Task 2）。纯逻辑，无 I/O、不 require electron。
+// 副作用以 effect 描述外置，由 main 执行：{kind:'closeView'|'releasePage', tabId}。
+// 语义要点（spec §2/§6 + 计划 Task 2 Interfaces）：
+//  - task.state ∈ ready | user_control | finished | closed；ownership 每页独立（agent|user）。
+//  - agentGate 是唯一放行路径；error 文案定格（'用户正在操作'/'任务已结束'/'任务已关闭'）。
+//  - 用户接管（takeOver → user_control）期间 agentTouch 不翻 ownership——只有 handBack 恢复控制。
+const E_USER_OP = '用户正在操作';
+const E_FINISHED = '任务已结束';
+const E_CLOSED = '任务已关闭';
+
+function createQlControl() {
+  const tasks = new Map();   // taskId -> task
+  const byTab = new Map();   // tabId -> { taskId, page }
+  let seq = 0;
+
+  const findTask = taskId => tasks.get(taskId) || null;
+  const entryOf = tabId => byTab.get(tabId) || null;
+
+  function createTask(name, termId) {
+    const taskId = 't' + (++seq);
+    tasks.set(taskId, { id: taskId, name: String(name || ''), termId: termId || null, state: 'ready', pages: [] });
+    return { taskId };
+  }
+
+  function taskByName(name) {
+    for (const t of tasks.values()) if (t.name === name) return t;
+    return null;
+  }
+
+  function findByTerm(termId) {
+    if (!termId) return null;
+    for (const t of tasks.values()) if (t.termId === termId) return t.id;
+    return null;
+  }
+
+  function attachPage(taskId, tabId, origin) {
+    const t = findTask(taskId);
+    if (!t) return { ok: false, error: '任务不存在' };
+    if (t.state === 'finished') return { ok: false, error: E_FINISHED };
+    if (t.state === 'closed') return { ok: false, error: E_CLOSED };
+    if (byTab.has(tabId)) return { ok: false, error: 'tab 已挂接' };
+    const page = { tabId, label: 'p' + (t.pages.length + 1), origin, ownership: origin === 'user' ? 'user' : 'agent' };
+    t.pages.push(page);
+    byTab.set(tabId, { taskId, page });
+    return { ok: true };
+  }
+
+  // 用户页被 agent 首次触碰：挂进任务并翻 ownership（flip=true 供调用方推遮罩/条）
+  function linkUserPage(tabId, taskId) {
+    if (byTab.has(tabId)) return { ok: true, flip: false };
+    const r = attachPage(taskId, tabId, 'user');
+    if (!r.ok) return r;
+    byTab.get(tabId).page.ownership = 'agent';
+    return { ok: true, flip: true };
+  }
+
+  // 门控：所有 agent 命令先过这里；通过是唯一放行路径
+  function agentGate(tabId) {
+    const e = entryOf(tabId);
+    if (!e) return { ok: false, error: E_CLOSED };
+    const t = findTask(e.taskId);
+    if (!t || t.state === 'closed') return { ok: false, error: E_CLOSED };
+    if (t.state === 'finished') return { ok: false, error: E_FINISHED };
+    if (e.page.ownership === 'user') return { ok: false, error: E_USER_OP };
+    return { ok: true, page: e.page, task: t };
+  }
+
+  // 用户页首次 agent 操作：ownership user→agent；user_control（用户接管中）不翻
+  function agentTouch(tabId) {
+    const e = entryOf(tabId);
+    if (!e) return { flip: false };
+    const t = findTask(e.taskId);
+    if (!t || t.state === 'user_control' || t.state === 'finished' || t.state === 'closed') return { flip: false };
+    if (e.page.ownership !== 'user') return { flip: false };
+    e.page.ownership = 'agent';
+    return { flip: true };
+  }
+
+  function takeOver(tabId) {
+    const e = entryOf(tabId);
+    if (!e) return { ok: false, error: E_CLOSED };
+    const t = findTask(e.taskId);
+    if (!t || t.state === 'closed' || t.state === 'finished') return { ok: false, error: E_CLOSED };
+    e.page.ownership = 'user';
+    t.state = 'user_control';
+    return { ok: true };
+  }
+
+  function handBack(tabId) {
+    const e = entryOf(tabId);
+    if (!e) return { ok: false, error: E_CLOSED };
+    const t = findTask(e.taskId);
+    if (!t || t.state === 'closed' || t.state === 'finished') return { ok: false, error: E_CLOSED };
+    e.page.ownership = 'agent';
+    if (t.state === 'user_control') t.state = 'ready';
+    return { ok: true };
+  }
+
+  function ctlStatus(tabId, url) {
+    const e = entryOf(tabId);
+    if (!e) return null;
+    const t = findTask(e.taskId);
+    const out = {
+      ownership: e.page.ownership,
+      state: t ? t.state : 'closed',
+      taskName: t ? t.name : '',
+      pages: t ? t.pages.map(p => ({ tabId: p.tabId, label: p.label, origin: p.origin, ownership: p.ownership })) : [],
+    };
+    if (url != null) out.url = url;
+    return out;
+  }
+
+  function finishTask(taskId, keep) {
+    const t = findTask(taskId);
+    if (!t) return { ok: false, error: '任务不存在', effects: [] };
+    const keepSet = new Set(Array.isArray(keep) ? keep : []);
+    const effects = [];
+    for (const p of t.pages) {
+      if (p.origin === 'user' || keepSet.has(p.tabId)) {
+        p.ownership = 'user'; // 保留页转用户页：遮罩/条随之消失
+        effects.push({ kind: 'releasePage', tabId: p.tabId });
+      } else {
+        effects.push({ kind: 'closeView', tabId: p.tabId });
+      }
+    }
+    t.state = 'finished';
+    return { ok: true, effects };
+  }
+
+  // view 在 finish 之外被销毁（等价"彻底关闭"）：任务标记 closed（镜像 ego closed 状态）
+  function viewGone(tabId) {
+    const e = entryOf(tabId);
+    if (!e) return {};
+    const t = findTask(e.taskId);
+    if (t && t.state !== 'finished') t.state = 'closed';
+    byTab.delete(tabId);
+    return {};
+  }
+
+  // 用户彻底关闭某页：移除；pages 空 → finished
+  function closeTaskPage(taskId, tabId) {
+    const t = findTask(taskId);
+    const e = entryOf(tabId);
+    if (!t || !e || e.taskId !== taskId || e.page.tabId !== tabId) return { ok: false, error: '页面不在任务中', effects: [] };
+    t.pages = t.pages.filter(p => p.tabId !== tabId);
+    byTab.delete(tabId);
+    if (t.pages.length === 0 && t.state !== 'finished') t.state = 'finished';
+    return { ok: true, effects: [{ kind: 'releasePage', tabId }] };
+  }
+
+  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage };
+}
+
+module.exports = { createQlControl };

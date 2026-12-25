@@ -1,0 +1,126 @@
+'use strict';
+// 任务注册表 + 控制状态机单测（计划② Task 2）。纯逻辑，无 I/O。
+const { test } = require('node:test');
+const assert = require('node:assert');
+const { createQlControl } = require('../src/ql-control');
+
+test('createTask → ready + termId 绑定（findByTerm 命中）', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('验收', 'term-1');
+  assert.ok(taskId);
+  const t = c.taskByName('验收');
+  assert.strictEqual(t.state, 'ready');
+  assert.strictEqual(t.termId, 'term-1');
+  assert.deepStrictEqual(t.pages, []);
+  assert.strictEqual(c.findByTerm('term-1'), taskId);
+});
+
+test('attachPage → label p1/p2 顺序、agent 页初始 ownership=agent', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  assert.deepStrictEqual(c.attachPage(taskId, 'tab-a', 'agent'), { ok: true });
+  assert.deepStrictEqual(c.attachPage(taskId, 'tab-b', 'agent'), { ok: true });
+  const t = c.taskByName('t');
+  assert.deepStrictEqual(t.pages.map(p => p.label), ['p1', 'p2']);
+  assert.strictEqual(t.pages[0].ownership, 'agent');
+  assert.strictEqual(t.pages[0].origin, 'agent');
+});
+
+test('agentGate：agent 页放行 {ok:true}', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'tab-a', 'agent');
+  const r = c.agentGate('tab-a');
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.page.tabId, 'tab-a');
+  assert.strictEqual(r.task.id, taskId);
+});
+
+test('agentGate：user 页拒绝，error="用户正在操作"', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'tab-u', 'user'); // ownership='user'
+  const r = c.agentGate('tab-u');
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.error, '用户正在操作');
+});
+
+test('agentGate：finished 任务拒绝 "任务已结束"；closed 任务拒绝 "任务已关闭"；无任务页 "任务已关闭"', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'tab-a', 'agent');
+  c.finishTask(taskId, []);
+  assert.strictEqual(c.agentGate('tab-a').error, '任务已结束');
+  const c2 = createQlControl();
+  const { taskId: id2 } = c2.createTask('t2', 'term');
+  c2.attachPage(id2, 'tab-x', 'agent');
+  c2.viewGone('tab-x');
+  assert.strictEqual(c2.agentGate('tab-x').error, '任务已关闭');
+  // 未挂接的 tabId
+  assert.strictEqual(c.agentGate('nope').error, '任务已关闭');
+});
+
+test('agentTouch：用户页 ownership 翻 agent，flip=true；再触 flip=false', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'tab-u', 'user');
+  const r1 = c.agentTouch('tab-u');
+  assert.strictEqual(r1.flip, true);
+  assert.strictEqual(c.taskByName('t').pages[0].ownership, 'agent');
+  const r2 = c.agentTouch('tab-u');
+  assert.strictEqual(r2.flip, false);
+});
+
+test('takeOver/handBack：ownership 与 task.state 双向迁移（user_control↔ready）；user_control 态 agentTouch 不翻', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'tab-a', 'agent');
+  c.takeOver('tab-a');
+  const t = c.taskByName('t');
+  assert.strictEqual(t.pages[0].ownership, 'user');
+  assert.strictEqual(t.state, 'user_control');
+  // 用户接管中：agent 触碰不翻（归还才恢复控制），gate 拒绝
+  assert.strictEqual(c.agentTouch('tab-a').flip, false);
+  assert.strictEqual(c.agentGate('tab-a').error, '用户正在操作');
+  c.handBack('tab-a');
+  assert.strictEqual(c.taskByName('t').pages[0].ownership, 'agent');
+  assert.strictEqual(c.taskByName('t').state, 'ready');
+  assert.strictEqual(c.agentGate('tab-a').ok, true);
+});
+
+test('finishTask：origin=user 页保留释放；origin=agent 页产生 closeView；keep 内 agent 页转 releasePage；state=finished', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'tab-u', 'user');   // 用户页 → releasePage
+  c.attachPage(taskId, 'tab-a1', 'agent'); // agent 页不 keep → closeView
+  c.attachPage(taskId, 'tab-a2', 'agent'); // agent 页 keep → releasePage 转用户
+  const r = c.finishTask(taskId, ['tab-a2']);
+  assert.strictEqual(r.effects.some(e => e.kind === 'releasePage' && e.tabId === 'tab-u'), true);
+  assert.strictEqual(r.effects.some(e => e.kind === 'closeView' && e.tabId === 'tab-a1'), true);
+  assert.strictEqual(r.effects.some(e => e.kind === 'releasePage' && e.tabId === 'tab-a2'), true);
+  assert.strictEqual(r.effects.some(e => e.kind === 'closeView' && e.tabId === 'tab-a2'), false);
+  const t = c.taskByName('t');
+  assert.strictEqual(t.state, 'finished');
+  assert.strictEqual(t.pages.find(p => p.tabId === 'tab-u').ownership, 'user');
+  assert.strictEqual(t.pages.find(p => p.tabId === 'tab-a2').ownership, 'user');
+});
+
+test('viewGone：含页任务 → closed', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'tab-a', 'agent');
+  c.viewGone('tab-a');
+  assert.strictEqual(c.taskByName('t').state, 'closed');
+});
+
+test('closeTaskPage：pages 空 → finished；非空 → 任务续存', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'tab-a', 'agent');
+  c.attachPage(taskId, 'tab-b', 'agent');
+  c.closeTaskPage(taskId, 'tab-a');
+  assert.strictEqual(c.taskByName('t').state, 'ready'); // 续存
+  assert.strictEqual(c.taskByName('t').pages.length, 1);
+  c.closeTaskPage(taskId, 'tab-b');
+  assert.strictEqual(c.taskByName('t').state, 'finished'); // 空 → finished
+});
