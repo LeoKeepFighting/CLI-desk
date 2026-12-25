@@ -90,7 +90,9 @@ function build() {
   // 确认层：只问是否确认停止（用户验收）；初始右滑出 + 透明。
   // 停止在左、取消在右——「停止任务」按钮在右侧，连点第二下落到安全的取消。
   el.layerConfirm = document.createElement('div');
-  el.layerConfirm.setAttribute('style', LAYER + ';' + st({ transform: 'translateX(105%)', opacity: '0', 'pointer-events': 'none' }));
+  // right:0 把确认层拉撑到条宽：margin-right:auto 才有富余把 停止/取消 推到右缘，
+  // 与正常态「停止任务」右缘对齐；否则层按内容收缩、右侧留空，两态按钮位置错位（验收第三轮截图）
+  el.layerConfirm.setAttribute('style', LAYER + ';' + st({ right: '0', transform: 'translateX(105%)', opacity: '0', 'pointer-events': 'none' }));
   el.confirmTxt = document.createElement('span');
   el.confirmTxt.textContent = '确认停止任务?';
   el.confirmTxt.setAttribute('style', st({ opacity: '0.92', 'margin-right': 'auto' }));
@@ -132,9 +134,9 @@ function onDocKey(e) { e.preventDefault(); e.stopPropagation(); }
 // 原位变形状态（用户验收 2026-12-25 第二轮）：确认层滑入时条宽恒定不重测
 let confirming = false;
 function fit() {
-  if (confirming || !el.bar || !el.layerNormal || !el.layerConfirm) return;
-  // 条宽 = 两层内容宽取大：正常态贴合内容；若某字体下确认层更宽，条也容得下（不裁按钮）
-  const w = Math.max(el.layerNormal.offsetWidth, el.layerConfirm.offsetWidth);
+  if (confirming || !el.bar || !el.layerNormal) return;
+  // 条宽 = 正常层内容宽；确认层靠 right:0 拉撑到条宽（其 offsetWidth 已不代表内容宽，不能参与测量）
+  const w = el.layerNormal.offsetWidth;
   if (w > 0) el.bar.style.setProperty('width', w + 'px', 'important');
 }
 function setConfirming(on) {
