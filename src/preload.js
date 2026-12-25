@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('api', {
   qlViewBounds: opts => ipcRenderer.send('ql:view-bounds', opts),
   qlViewShow: opts => ipcRenderer.send('ql:view-show', opts),
   qlViewNav: opts => ipcRenderer.send('ql:view-nav', opts),
+  qlViewZoom: opts => ipcRenderer.invoke('ql:view-zoom', opts),
+  qlViewTranslate: opts => ipcRenderer.invoke('ql:view-translate', opts),
   qlViewClose: opts => ipcRenderer.invoke('ql:view-close', opts),
   qlTabHandover: opts => ipcRenderer.invoke('ql:tab-handover', opts),
   qlTabUnhandover: opts => ipcRenderer.invoke('ql:tab-unhandover', opts),

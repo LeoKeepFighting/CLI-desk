@@ -16,6 +16,8 @@ const QL_HOME = 'https://www.bing.com/';
 
 const qlActive = () => ql.items.find(i => i.id === ql.activeId) || null;
 const hostOf = url => { try { return new URL(url).host; } catch { return url; } };
+// 网页缩放百分比显示:与主进程同一公式(factor=1.2^level,E45 实测)
+const qlZoomPct = level => Math.round(Math.pow(1.2, level || 0) * 100) + '%';
 const isWebTab = it => !!(it && it.view); // 网页标签：WebContentsView 内嵌
 const qlTitle = it => it.kind === 'web' ? (it.taskName || it.title || hostOf(it.url)) : it.kind === 'start' ? '开始' : baseNameOf(it.r.path);
 const qlIcon = it => it.kind === 'web' ? (it.agent ? 'bot' : 'globe') : it.kind === 'start' ? 'search' : (KIND_ICON[it.r.kind] || 'fileText');
@@ -212,17 +214,40 @@ function qlShowView(it) {
       <button class="pv-btn" data-w="forward" title="前进">${icon('chevron', 16, 2)}</button>
       <button class="pv-btn" data-w="reload" title="刷新">${icon('refresh', 15)}</button>
       <span class="pv-sep"></span>
+      <button class="pv-btn${it.translated ? ' on' : ''}" data-w="translate" title="${it.translated ? '恢复原文' : '翻译成中文'}">译</button>
+      <span class="pv-sep"></span>
       <button class="pv-btn" data-w="copy" title="复制链接">${icon('copy', 15)}</button>`;
-  ui.actions.onclick = e => {
-    const b = e.target.closest('[data-w]');
-    if (!b) return;
-    const act = b.dataset.w;
+  // 网页缩放(用户需求 2026-12-25):toolbar 显示当前百分比,点百分比重置 100%
+  ui.toolbar.innerHTML = `
+      <button class="pv-btn" data-w="zoomOut" title="缩小">${icon('minus', 15, 2)}</button>
+      <span class="pv-zoom" data-w="zoomReset" title="重置为 100%" style="cursor:pointer">${qlZoomPct(it.zoom)}</span>
+      <button class="pv-btn" data-w="zoomIn" title="放大">${icon('plus', 15, 2)}</button>`;
+  const onWebAct = async act => {
     if (act === 'copy') { api.writeClipboard(it.url); toast('已复制链接'); return; }
-    if (act === 'back') api.qlViewNav({ tabId: it.id, n: 1 });
-    else if (act === 'forward') api.qlViewNav({ tabId: it.id, n: 2 });
-    else if (act === 'reload') api.qlViewNav({ tabId: it.id, n: 3 });
+    if (act === 'back') { api.qlViewNav({ tabId: it.id, n: 1 }); return; }
+    if (act === 'forward') { api.qlViewNav({ tabId: it.id, n: 2 }); return; }
+    if (act === 'reload') { api.qlViewNav({ tabId: it.id, n: 3 }); return; }
+    if (act === 'zoomIn' || act === 'zoomOut' || act === 'zoomReset') {
+      const r = await api.qlViewZoom({ tabId: it.id, action: act === 'zoomIn' ? 'in' : act === 'zoomOut' ? 'out' : 'reset' });
+      if (r && r.ok) { it.zoom = r.level; const z = ui.toolbar.querySelector('.pv-zoom'); if (z) z.textContent = qlZoomPct(r.level); }
+      return;
+    }
+    if (act === 'translate') {
+      const to = !it.translated;
+      const r = await api.qlViewTranslate({ tabId: it.id, to });
+      if (r && r.ok) {
+        it.translated = to;
+        const b = ui.actions.querySelector('[data-w="translate"]');
+        if (b) { b.classList.toggle('on', to); b.title = to ? '恢复原文' : '翻译成中文'; }
+        toast(to ? '页面已翻译成中文' : '已恢复原文');
+      } else {
+        toast('翻译失败:' + ((r && r.error) || '未知错误'));
+      }
+    }
   };
-  ui.toolbar.innerHTML = '';
+  const onWebClick = e => { const b = e.target.closest('[data-w]'); if (b) onWebAct(b.dataset.w); };
+  ui.actions.onclick = onWebClick;
+  ui.toolbar.onclick = onWebClick;
   const msg = it.loading ? `<div class="pv-miss"><span class="spin"></span>&nbsp; 正在内嵌打开…</div>`
     : it.error ? `<div class="pv-miss">${esc(it.error)}</div>` : '';
   ui.body.innerHTML = `<div class="web-slot">${msg}</div>`;

@@ -84,14 +84,27 @@ function build() {
     e.preventDefault(); e.stopPropagation();
     if (el.confirmTxt) el.confirmTxt.textContent = `停止任务「${el.title.textContent}」？agent 页将彻底关闭，挂接页交还给你。`;
     el.confirm.style.setProperty('display', 'flex', 'important');
+    // 用户验收 2026-12-25：确认条从右往左滑入。外层 transform 带 !important 会压过动画，
+    // 故动画挂内层；重置内联 animation + 强制 reflow → 每次出现都重放。
+    const inner = el.confirmInner;
+    inner.style.animation = 'none';
+    void inner.offsetWidth;
+    inner.style.animation = 'ql-bridge-slide-in .24s cubic-bezier(.2,.7,.2,1)';
   });
+  el.animStyle = document.createElement('style');
+  el.animStyle.textContent = '@keyframes ql-bridge-slide-in { from { transform: translateX(55vw); opacity: 0; } to { transform: translateX(0); opacity: 1; } }';
+  document.documentElement.appendChild(el.animStyle);
   el.confirm = mk('ql-bridge-confirm', st({
     position: 'fixed', left: '50%', bottom: '62px', transform: 'translateX(-50%)',
-    'z-index': Z, display: 'none', 'align-items': 'center', gap: '8px',
+    'z-index': Z, display: 'none',
     background: 'rgba(24,24,27,0.96)', color: '#fff', padding: '8px 12px',
     'border-radius': '10px', 'box-shadow': '0 4px 16px rgba(0,0,0,0.4)',
     font: '12px/1.5 system-ui, sans-serif', 'max-width': '86vw',
   }));
+  el.confirmInner = document.createElement('div');
+  el.confirmInner.id = 'ql-bridge-confirm-inner';
+  el.confirmInner.setAttribute('style', st({ display: 'flex', 'align-items': 'center', gap: '8px', 'min-width': '0' }));
+  el.confirm.appendChild(el.confirmInner);
   el.confirmTxt = document.createElement('span');
   el.confirmTxt.setAttribute('style', st({ opacity: '0.9' }));
   const cBtn = (label, action, extra) => {
@@ -108,12 +121,14 @@ function build() {
       el.confirm.style.setProperty('display', 'none', 'important');
       if (action === 'ok') ipcRenderer.send('ql-ctl-action', { action: 'stopTask' });
     });
-    el.confirm.appendChild(b);
+    el.confirmInner.appendChild(b);
     return b;
   };
-  el.confirm.appendChild(el.confirmTxt);
-  cBtn('取消', 'cancel');
+  el.confirmInner.appendChild(el.confirmTxt);
+  // 用户验收 2026-12-25：确认(停止)在左、取消在右——底条「停止任务」位于右侧，
+  // 连点第二下即使误触确认条，落到的也是安全的取消而非红色停止。
   cBtn('停止', 'ok', { background: '#e5484d' }); // 危险色：不可逆操作
+  cBtn('取消', 'cancel');
   // 一次性轻提示（首次被拦点击弹，2.5s 自隐，每文档一次）
   el.toast = mk('ql-bridge-toast', st({
     position: 'fixed', left: '50%', bottom: '64px', transform: 'translateX(-50%)',
@@ -172,7 +187,7 @@ ipcRenderer.on('ql-bridge-busy', (_e, on) => { busy = !!on; applyBusy(); });
 
 function teardown() {
   if (keyBlocker) { document.removeEventListener('keydown', keyBlocker, true); keyBlocker = null; }
-  for (const k of ['mask', 'glow', 'bar', 'toast', 'confirm']) {
+  for (const k of ['mask', 'glow', 'bar', 'toast', 'confirm', 'animStyle']) {
     const n = el[k];
     if (n && n.parentNode) n.parentNode.removeChild(n);
   }

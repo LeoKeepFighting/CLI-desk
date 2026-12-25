@@ -1283,6 +1283,7 @@ ipcMain.on('ql-ctl-action', (e, payload) => {
             if (qlSnap) qlSnap.invalidate(e.tabId);
             ctl.viewGone(e.tabId); // 清控制条目：task.status/tab.list 不留幽灵页（审查 I2）
             qlVisible.delete(e.tabId);
+            qlZoomLevels.delete(e.tabId);
             qlEmit({ type: 'tab-removed', tabId: e.tabId });
           } else if (e.kind === 'releasePage') {
             pushQlCtlState(e.tabId);
@@ -1343,6 +1344,80 @@ ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => {
 });
 ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); if (visible) qlVisible.add(tabId); else qlVisible.delete(tabId); });
 ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if (q) q.nav(tabId, n); });
+// ---------- 速览网页:缩放 / 翻译成中文(用户需求 2026-12-25)----------
+// 缩放:factor=1.2^level(E45 实测,level 0.5≈+9.5%,步长 ±0.5≈±10%);Chromium 按站点记忆缩放,
+// 导航后须重放本页设定(did-navigate 重放,每 tab 只挂一次)。范围 [-3,5] ≈ 58%~249%。
+const qlZoomLevels = new Map(); // tabId -> level
+const QL_ZOOM_MIN = -3, QL_ZOOM_MAX = 5, QL_ZOOM_STEP = 0.5;
+ipcMain.handle('ql:view-zoom', (_e, { tabId, action }) => {
+  const q = ensureQlViews(); if (!q) return { ok: false };
+  const v = q._views.get(tabId); if (!v) return { ok: false };
+  const wc = v.webContents;
+  let cur; try { cur = qlZoomLevels.has(tabId) ? qlZoomLevels.get(tabId) : wc.getZoomLevel(); } catch { cur = 0; }
+  let next = action === 'in' ? cur + QL_ZOOM_STEP : action === 'out' ? cur - QL_ZOOM_STEP : 0;
+  next = Math.round(Math.min(QL_ZOOM_MAX, Math.max(QL_ZOOM_MIN, next)) * 100) / 100;
+  try { wc.setZoomLevel(next); } catch { return { ok: false }; }
+  qlZoomLevels.set(tabId, next);
+  if (!wc.__qlZoomRehook) {
+    wc.__qlZoomRehook = true;
+    wc.on('did-navigate', () => {
+      if (!qlZoomLevels.has(tabId)) return;
+      try { wc.setZoomLevel(qlZoomLevels.get(tabId)); } catch { }
+    });
+  }
+  return { ok: true, level: next, pct: Math.round(Math.pow(1.2, next) * 100) };
+});
+// 翻译成中文:googtrans cookie + Google 翻译 widget element.js 动态注入(2026-12-25 桥内实测可行:
+// 页面内联翻译 + 右上角「由 翻译强力驱动」组件;恢复=清 cookie+重载)。executeJavaScript 不受页面 CSP,
+// element.js 本身受 CSP 限制,站点拦截时 onerror/超时 → 报错给渲染进程 toast。
+const QL_TRANSLATE_INJECT_JS = `(function(){
+  return new Promise(function(resolve){
+    var done = false;
+    function fin(v) { if (!done) { done = true; resolve(v); } }
+    try {
+      if (window.__qlTr) { fin('already'); return; }
+      var h = location.hostname;
+      if (h) document.cookie = 'googtrans=/auto/zh-CN; path=/; domain=' + h;
+      document.cookie = 'googtrans=/auto/zh-CN; path=/';
+      window.__qlTr = true;
+      window.googleTranslateElementInit = function() {
+        try {
+          var slot = document.getElementById('ql-translator-slot');
+          if (!slot) {
+            slot = document.createElement('div');
+            slot.id = 'ql-translator-slot';
+            slot.setAttribute('style', 'position:fixed;top:8px;right:8px;z-index:2147483646');
+            document.body.appendChild(slot);
+          }
+          new google.translate.TranslateElement({ pageLanguage: 'auto', includedLanguages: 'zh-CN' }, 'ql-translator-slot');
+          fin('ok');
+        } catch (e) { fin('fail:' + e.message); }
+      };
+      var s = document.createElement('script');
+      s.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
+      s.onerror = function() { fin('fail:翻译脚本加载失败(检查网络/代理)'); };
+      document.documentElement.appendChild(s);
+      setTimeout(function() { fin('fail:翻译脚本加载超时'); }, 10000);
+    } catch (e) { fin('fail:' + (e && e.message || e)); }
+  });
+})()`;
+ipcMain.handle('ql:view-translate', async (_e, { tabId, to }) => {
+  const q = ensureQlViews(); if (!q) return { ok: false, error: 'view 不可用' };
+  const v = q._views.get(tabId); if (!v) return { ok: false, error: 'view 不可用' };
+  const wc = v.webContents;
+  try {
+    if (!to) { // 恢复原文:清 googtrans(两种域变体)+ 重载
+      await wc.executeJavaScript(`(function(){var h=location.hostname;var e='expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';if(h)document.cookie='googtrans=; '+e+'; domain='+h;document.cookie='googtrans=; '+e;return true})()`);
+      wc.reload();
+      return { ok: true };
+    }
+    const r = await wc.executeJavaScript(QL_TRANSLATE_INJECT_JS);
+    if (r === 'ok' || r === 'already') return { ok: true };
+    return { ok: false, error: String(r || '').startsWith('fail:') ? String(r).slice(5) : '注入失败' };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
 // 彻底关闭 view 标签：渲染进程对 agent 页也走这条（主进程按控制面有无 entry 分支——
 // 有 entry = agent 页：同步 closeTaskPage（任务 closed/finished）；用户页无 entry，零副作用）。
 // 计划② Task 6 Ruling：不新开 ql:ctlPageClose 通道，复用 ql:view-close，免动 preload（brief Files 未列 preload）。
@@ -1350,6 +1425,7 @@ ipcMain.handle('ql:view-close', (_e, { tabId }) => {
   const q = ensureQlViews(); if (q) q.close(tabId); if (qlCdp) qlCdp.detach(tabId);
   if (qlSnap) qlSnap.invalidate(tabId);
   qlVisible.delete(tabId);
+  qlZoomLevels.delete(tabId);
   const ctl = ensureQlControl();
   const st = ctl.ctlStatus(tabId);
   if (st && st.taskId) { // taskId 反查，免重名歧义（审查 I6）
