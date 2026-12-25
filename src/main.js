@@ -739,19 +739,47 @@ ipcMain.handle('strata:updateRun', async () => {
     r = await dialog.showMessageBox(win, {
       type: 'warning', title: '更新 Strata', buttons: ['更新', '取消'], defaultId: 1, cancelId: 1,
       message: '现在执行 Strata 更新?',
-      detail: '更新若需停模型,当前正在进行的对话会中断;更新完会按原配置自动重启。',
+      detail: '更新会先停止 Strata(级联停 Hindsight),正在进行的对话会中断;更新完自动按原配置重启。',
     });
   } finally { strataUpdate.confirming = false; }
   if (r.response !== 0) return { ok: false, reason: 'canceled' };
   strataUpdate.updating = true; strataUpdate.output = ''; strataUpdate.result = null;
+  // CLI-desk 是裸起 server.py 的(services.js launchArgs),Strata 档案系统不认这个实例:serving_now()
+  // 只能经共享租约发现它并标 can_stop=False,--stop-model 无权代停(consent 直接 Busy/7)。
+  // 所以面板自编排:先停 → --wait 120 兜底等租约释放(_model_check 里 wait 先于 consent)→ 更新 → 无论成败拉回。
+  const snap0 = svcManager.snapshot();
+  const wasUp = { strata: snap0.strata.state !== 'down', hindsight: snap0.hindsight.state !== 'down' };
+  const note = line => { strataUpdate.output = (strataUpdate.output + line).slice(-20000); };
   try {
-    const res = await services.runStrataUpdate(['update', '--yes', '--stop-model', '--start-again', '--output', 'json'], {
+    if (wasUp.strata) {
+      note('[面板] 停止 Strata(级联停 Hindsight)...\n');
+      await svcManager.stop('strata');
+      note('[面板] 已停止,等引擎释放共享租约...\n');
+      await new Promise(res => setTimeout(res, 3000));
+    }
+    const res = await services.runStrataUpdate(['update', '--yes', '--wait', '120', '--stop-model', '--start-again', '--output', 'json'], {
       env: updateProxyEnv(), timeoutMs: 30 * 60000,
       onOutput: chunk => { strataUpdate.output = (strataUpdate.output + chunk).slice(-20000); },
     });
-    strataUpdate.result = { ok: res.code === 0, code: res.code, error: res.error || (res.code === 0 ? '' : '更新失败(退出码 ' + res.code + ')'), time: Date.now() };
+    // 失败时把 Strata 的原始报错尾带上:渲染端只显示 result.error(renderer/app.js),不能只给退出码
+    const tail = String(strataUpdate.output || '').trim().split('\n').filter(Boolean).slice(-3).join(' | ').slice(-400);
+    strataUpdate.result = {
+      ok: res.code === 0, code: res.code,
+      error: res.error || (res.code === 0 ? '' : '更新失败(退出码 ' + res.code + ')' + (tail ? '; ' + tail : '')),
+      time: Date.now(),
+    };
     return { ok: strataUpdate.result.ok, code: res.code, error: strataUpdate.result.error };
-  } finally { strataUpdate.updating = false; }
+  } finally {
+    // 失败时旧引擎原封不动:照样拉回,别把服务留在 down
+    try {
+      if (wasUp.strata) {
+        note('[面板] 更新结束,重启 Strata...\n');
+        await svcManager.start('strata');
+        if (wasUp.hindsight) await svcManager.start('hindsight');
+      }
+    } catch (e) { note('[面板] 重启失败: ' + String((e && e.message) || e) + '\n'); }
+    strataUpdate.updating = false;
+  }
 });
 
 // ---------- Clash(mihomo 命名管道 API) ----------
