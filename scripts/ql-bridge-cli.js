@@ -51,7 +51,7 @@ function main() {
   const sock = net.connect(pipePath);
   let buf = '';
   let settled = false;
-  const timer = setTimeout(() => finish(1, '桥响应超时'), 10000);
+  const timer = setTimeout(() => finish(1, '桥响应超时'), 30000); // 30s：navigate 等导航提交可能超 10s（验收实测），客户端先放弃会造成"假失败"
   function finish(code, text) {
     if (settled) return;
     settled = true;
