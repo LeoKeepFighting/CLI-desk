@@ -1,6 +1,7 @@
 'use strict';
 // 速览窗内嵌 view 生命周期（WebContentsView，E45）。计划②③复用，签名锁定。
 const { WebContentsView, Menu, BrowserWindow, clipboard } = require('electron');
+const path = require('node:path');
 
 const PARTITION = 'persist:ql-web';
 
@@ -9,7 +10,8 @@ function createQlViews({ win, emit }) {
 
   function open(tabId, url) {
     if (_views.has(tabId)) close(tabId);
-    const view = new WebContentsView({ webPreferences: { partition: PARTITION } });
+    // 桥 preload（计划② Task 5）：所有 view 挂；无任务页面 main 应 show=false，preload 静默不注入
+    const view = new WebContentsView({ webPreferences: { partition: PARTITION, preload: path.join(__dirname, 'ql-bridge-preload.js') } });
     _views.set(tabId, view);
     win.contentView.addChildView(view);
     const wc = view.webContents;

@@ -1023,6 +1023,71 @@ function ensureQlOpsStack() {
   return qlCdp;
 }
 
+// ---------- 接管桥控制面（计划② Task 5：遮罩/底部条 ctl IPC；Task 6 扩全命令面）----------
+const { createQlControl } = require('./ql-control');
+let qlControl = null;
+function ensureQlControl() { if (!qlControl) qlControl = createQlControl(); return qlControl; }
+
+// event.sender（view 的 webContents）反查 tabId
+function qlTabIdOfSender(sender) {
+  if (!qlViews) return null;
+  for (const [tabId, v] of qlViews._views) if (v.webContents === sender) return tabId;
+  return null;
+}
+function qlCtlStateFor(tabId) {
+  const v = qlViews && qlViews._views.get(tabId);
+  const st = ensureQlControl().ctlStatus(tabId, v ? v.webContents.getURL() : undefined);
+  if (!st) return { show: false };
+  return { show: true, ownership: st.ownership, taskName: st.taskName, pageTitle: v ? v.webContents.getTitle() : '' };
+}
+// 焦点探测（Task 5，ql-ctl-smoke 实测 Electron 45）：wc.blur/view.setFocusable/wc.setFocusable
+// 均 undefined，仅 wc.focus 存在 → 无 setFocusable 可用，维持"不主动 focus + 遮罩拦输入 +
+// 页面加载后 wc 不获焦"现状（ql-views.open 本就不调 focus()）；接管时 wc.focus() 焦点进页面、
+// 归还时 win.webContents.focus() 焦点回终端（见 ql-ctl-action）。探测结果已记 ledger。
+function syncQlFocus(tabId, ownership) {
+  const v = qlViews && qlViews._views.get(tabId);
+  if (v && typeof v.setFocusable === 'function') v.setFocusable(ownership === 'user'); // E45 探测为 undefined，防御保留
+}
+function pushQlCtlState(tabId) {
+  const v = qlViews && qlViews._views.get(tabId);
+  if (!v) return;
+  const state = qlCtlStateFor(tabId);
+  syncQlFocus(tabId, state.ownership);
+  try { v.webContents.send('ql-ctl-state', state); } catch { }
+}
+
+ipcMain.on('ql-ctl-hello', e => {
+  const tabId = qlTabIdOfSender(e.sender);
+  if (tabId == null) return;
+  const state = qlCtlStateFor(tabId);
+  syncQlFocus(tabId, state.ownership);
+  try { e.sender.send('ql-ctl-state', state); } catch { }
+});
+
+ipcMain.on('ql-ctl-action', (e, payload) => {
+  const tabId = qlTabIdOfSender(e.sender);
+  if (tabId == null) return;
+  const action = payload && payload.action;
+  const ctl = ensureQlControl();
+  if (action === 'takeOver') {
+    ctl.takeOver(tabId);
+    pushQlCtlState(tabId);
+    const v = qlViews._views.get(tabId);
+    if (v) { try { v.webContents.focus(); } catch { } } // 接管：焦点进页面（用户直接操作）
+  } else if (action === 'handBack') {
+    ctl.handBack(tabId);
+    pushQlCtlState(tabId);
+    if (win) { try { win.webContents.focus(); } catch { } } // 归还：焦点回终端
+  } else if (action === 'stopTask') {
+    const st = ctl.ctlStatus(tabId);
+    const task = st && st.taskName ? ctl.taskByName(st.taskName) : null;
+    if (task && task.termId) {
+      const t = terms.get(task.termId);
+      if (t && t.proc) { try { t.proc.write('\x03'); } catch { } } // Ctrl+C 停 CLI 进程
+    }
+  }
+});
+
 // ---------- 速览接管桥（命名管道服务器，计划②）----------
 const { createQlBridgeServer } = require('./ql-bridge');
 let qlBridge = null;

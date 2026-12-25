@@ -1,0 +1,158 @@
+'use strict';
+// 速览接管桥 preload（计划② Task 5）：给每个 ql view 文档注入遮罩 + 边缘提示环 + 底部控制条。
+// sandboxed（Electron 默认 contextIsolation:true/sandbox:true，不显式关）→ 只有 contextBridge/ipcRenderer 可用。
+// 流程：文档启动发 ql-ctl-hello → main 以 event.sender 反查 tabId 应答 ql-ctl-state；
+//   show=false（用户页无任务）什么都不注入；main 在 ownership 变化时推送 ql-ctl-state；
+//   导航后 preload 每文档重跑，hello 往返即恢复。
+// 页面 CSS 冲突对策：全部关键样式内联 + !important；容器 id 用 ql-bridge-* 前缀。
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+// 边缘提示环主色来源：src/renderer/style.css:24 --brand: #c96442（:root classic 浅色主题主色）
+const BRAND = '#c96442';
+const Z = 2147483647;
+const TOAST_TEXT = '围观中——点「接管」即可操作';
+const STATUS = { agent: '🤖 Agent 正在控制', user: '你已接管' };
+
+let injected = false;
+let toastOnce = false;
+let keyBlocker = null;
+let pending = null;
+const el = {};
+
+// 内联样式串：每条属性带 !important（压过页面自身样式）
+function st(obj) {
+  return Object.keys(obj).map(k => `${k}:${obj[k]}!important`).join(';');
+}
+
+function build() {
+  const mk = (id, style, tag) => {
+    const d = document.createElement(tag || 'div');
+    d.id = id;
+    d.setAttribute('style', style);
+    document.documentElement.appendChild(d);
+    return d;
+  };
+  // 遮罩：fixed inset-0、零 tint（背景全透明、不遮挡内容）、agent 模式拦全部输入
+  el.mask = mk('ql-bridge-mask', st({
+    position: 'fixed', inset: '0', background: 'transparent',
+    'z-index': Z, 'pointer-events': 'auto',
+  }));
+  // 边缘提示环（仅 agent 模式）：2px 渐变描边 + 极淡边缘晕影
+  el.glow = mk('ql-bridge-glow', st({
+    position: 'fixed', inset: '0', 'z-index': Z, 'pointer-events': 'none', display: 'none',
+    border: '2px solid transparent',
+    'border-image': `linear-gradient(160deg, ${BRAND}cc, ${BRAND}33 55%, ${BRAND}aa) 1`,
+    'box-shadow': `inset 0 0 24px ${BRAND}1f, inset 0 0 64px ${BRAND}0f`,
+  }));
+  // 底部条：页面底部居中浮动深色 pill；与遮罩同 z、DOM 靠后 → 绘制在上、两模式始终可点
+  el.bar = mk('ql-bridge-bar', st({
+    position: 'fixed', left: '50%', bottom: '14px', transform: 'translateX(-50%)',
+    'z-index': Z, display: 'flex', 'align-items': 'center', gap: '10px',
+    background: 'rgba(24,24,27,0.92)', color: '#ffffff', padding: '7px 12px',
+    'border-radius': '999px', 'box-shadow': '0 4px 16px rgba(0,0,0,0.35)',
+    font: '12px/1.4 system-ui, sans-serif', 'max-width': '90vw',
+  }));
+  el.col = document.createElement('div');
+  el.col.setAttribute('style', st({ display: 'flex', 'flex-direction': 'column', 'min-width': '0' }));
+  el.title = document.createElement('div');
+  el.title.setAttribute('style', st({ 'font-weight': '600', 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis', 'max-width': '40vw' }));
+  el.status = document.createElement('div');
+  el.status.setAttribute('style', st({ opacity: '0.75', 'font-size': '11px', 'white-space': 'nowrap' }));
+  el.col.appendChild(el.title);
+  el.col.appendChild(el.status);
+  el.bar.appendChild(el.col);
+  const mkBtn = (label, action, extra) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.setAttribute('style', st(Object.assign({
+      background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none',
+      'border-radius': '999px', padding: '5px 12px', cursor: 'pointer',
+      font: '12px system-ui, sans-serif', 'white-space': 'nowrap',
+    }, extra || {})));
+    // 按钮在隔离世界创建，直接走 ipcRenderer（__qlBridgeCtl 暴露给主世界页面脚本用）
+    b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action }); });
+    el.bar.appendChild(b);
+    return b;
+  };
+  el.takeBtn = mkBtn('接管', 'takeOver', { background: BRAND });
+  el.stopBtn = mkBtn('停止任务', 'stopTask', {});
+  // 一次性轻提示（首次被拦点击弹，2.5s 自隐，每文档一次）
+  el.toast = mk('ql-bridge-toast', st({
+    position: 'fixed', left: '50%', bottom: '64px', transform: 'translateX(-50%)',
+    'z-index': Z, display: 'none', background: 'rgba(24,24,27,0.9)', color: '#fff',
+    padding: '6px 12px', 'border-radius': '8px', font: '12px system-ui, sans-serif',
+    'pointer-events': 'none',
+  }));
+  el.toast.textContent = TOAST_TEXT;
+}
+
+function onMaskPointerDown(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (!toastOnce && el.toast) {
+    toastOnce = true;
+    el.toast.style.setProperty('display', 'block', 'important');
+    setTimeout(() => { if (el.toast) el.toast.style.setProperty('display', 'none', 'important'); }, 2500);
+  }
+}
+function onMaskWheel(e) { e.preventDefault(); e.stopPropagation(); }
+function onDocKey(e) { e.preventDefault(); e.stopPropagation(); }
+
+function setAgentMode(agent) {
+  if (!el.mask) return;
+  el.mask.style.setProperty('display', agent ? 'block' : 'none', 'important');
+  el.glow.style.setProperty('display', agent ? 'block' : 'none', 'important');
+  if (agent && !keyBlocker) {
+    keyBlocker = onDocKey;
+    document.addEventListener('keydown', keyBlocker, true);
+    el.mask.addEventListener('pointerdown', onMaskPointerDown, true);
+    el.mask.addEventListener('wheel', onMaskWheel, true);
+  } else if (!agent && keyBlocker) {
+    document.removeEventListener('keydown', keyBlocker, true);
+    el.mask.removeEventListener('pointerdown', onMaskPointerDown, true);
+    el.mask.removeEventListener('wheel', onMaskWheel, true);
+    keyBlocker = null;
+  }
+  el.status.textContent = STATUS[agent ? 'agent' : 'user'];
+  el.takeBtn.textContent = agent ? '接管' : '归还 agent';
+}
+
+function update(state) {
+  el.title.textContent = String(state.taskName || state.pageTitle || '');
+  setAgentMode(state.ownership !== 'user');
+}
+
+function teardown() {
+  if (keyBlocker) { document.removeEventListener('keydown', keyBlocker, true); keyBlocker = null; }
+  for (const k of ['mask', 'glow', 'bar', 'toast']) {
+    const n = el[k];
+    if (n && n.parentNode) n.parentNode.removeChild(n);
+  }
+  for (const k of Object.keys(el)) delete el[k];
+  injected = false;
+  toastOnce = false;
+}
+
+function whenReady(fn) {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, { once: true });
+  else fn();
+}
+
+ipcRenderer.on('ql-ctl-state', (_e, state) => {
+  pending = state;
+  whenReady(() => {
+    if (!pending) return;
+    if (!pending.show) { teardown(); return; } // 用户页无任务：什么都不注入
+    if (!injected) { build(); injected = true; }
+    update(pending);
+  });
+});
+ipcRenderer.send('ql-ctl-hello');
+
+// 页面主世界可用（smoke/页面脚本经此触发动作）；按钮自身走隔离世界 ipcRenderer
+contextBridge.exposeInMainWorld('__qlBridgeCtl', {
+  takeOver: () => ipcRenderer.send('ql-ctl-action', { action: 'takeOver' }),
+  handBack: () => ipcRenderer.send('ql-ctl-action', { action: 'handBack' }),
+  stopTask: () => ipcRenderer.send('ql-ctl-action', { action: 'stopTask' }),
+});
