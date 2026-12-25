@@ -41,6 +41,9 @@ const DEFAULT_CONFIG = {
   qlRecentFiles: [],      // 速览窗里最近打开过的文件（最多 5 条）
   linkTarget: 'quicklook', // 网页链接打开方式：quicklook 速览窗 | system 系统浏览器
   statuslineRefresh: 1,    // 状态栏跟随窗口宽度重排的检查间隔（秒），0 = 关闭；只对 Windows 生效
+  remoteEnabled: false,   // 手机远程 sidecar 开关
+  remoteToken: '',        // 配对 token（生成一次持久化，跨重启稳定）
+  remotePort: 38231,      // sidecar 默认端口
 };
 let config = { ...DEFAULT_CONFIG };
 try { config = { ...DEFAULT_CONFIG, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { }
@@ -265,7 +268,7 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
     env: { ...childEnv(), CLI_DESK_TERM_ID: termId },
     useConpty: true,
   });
-  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0 };
+  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0, cwd: dir, ring: createRing() };
   terms.set(termId, t);
   if (warn) send('pty:data', termId, warn);
   // resume 首字节遥测（issue 02"手动 resume 空白"的二分位）：日志里缺 firstData 行
@@ -280,6 +283,8 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
     }
     // 合并 16ms 内的输出再发给渲染进程，减少 IPC 次数
     t.lastOut = Date.now(); // 停止守卫用:最近是否有任务在活动
+    t.ring.append(data); // 手机远程：环形缓冲（回放用，Task 7 接线）
+    remoteServer && remoteServer.broadcast(termId, data); // 手机远程：实时流
     t.recent = (t.recent + data).slice(-2048); // 哨兵环形缓冲：arm() 时立查（见 scheduleAutoContinue）
     t.buf += data;
     // resize 后的 settle 窗口内不合并：ConPTY 的旧尺寸重画帧和新尺寸重画帧是相隔几十 ms 的
@@ -303,6 +308,7 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
     if (isResume) acDbg('resume exit pid=' + proc.pid + ' code=' + exitCode + ' after=' + (Date.now() - t0Spawn) + 'ms firstData=' + firstData);
     if (t.timer) { clearTimeout(t.timer); t.timer = null; }
     if (t.buf) { send('pty:data', termId, t.buf); t.buf = ''; }
+    remoteServer && remoteServer.closeSession(termId, exitCode); // 手机远程：告知手机侧会话已结束
     terms.delete(termId);
     send('pty:exit', termId, exitCode);
   });
@@ -387,6 +393,111 @@ ipcMain.on('pty:resize', (_e, termId, cols, rows) => {
 ipcMain.handle('pty:kill', (_e, termId) => {
   const t = terms.get(termId);
   if (t) { try { t.proc.kill(); } catch { } terms.delete(termId); }
+});
+
+// ---------- 手机远程（sidecar） ----------
+const { createRing } = require('./remote-ring');
+const { createRemoteServer } = require('./remote-server');
+const { qrSvg } = require('./remote-qr');
+const { lastSnippet, pickLanIp, allocTermId, pairUrl } = require('./remote-util');
+let remoteServer = null;
+let remoteStarting = null;   // start() promise，pair-info 等待用
+let remoteUrl = null;        // start 成功后的 url（http://host:port/）
+let remoteHost = null;       // 绑定的局域网 IP
+function remoteLog(m) { console.log('[remote] ' + m); }
+function buildRemoteCtx() {
+  return {
+    listSessions: () => [...terms].map(([termId, t]) => ({
+      termId, cwd: t.cwd || '', lastOut: t.lastOut || 0, snippet: lastSnippet(t.recent || ''),
+    })),
+    listProjects: () => {
+      const seen = new Set(), out = [];
+      for (const s of scanner.scan()) { const k = scanner.normCwd(s.cwd); if (!seen.has(k)) { seen.add(k); out.push({ cwd: s.cwd }); } }
+      for (const p of config.extraProjects || []) { const k = scanner.normCwd(p); if (!seen.has(k)) { seen.add(k); out.push({ cwd: p }); } }
+      return out;
+    },
+    createSession: (cwd, prompt) => {
+      const termId = allocTermId(terms.keys());
+      const sessionId = crypto.randomUUID();
+      spawnClaude({ termId, cwd, args: ['--session-id', sessionId], cols: 80, rows: 24 });
+      if (prompt) injectWhenReady(terms.get(termId), prompt);
+      return { termId };
+    },
+    replay: termId => (terms.get(termId) && terms.get(termId).ring.replay()) || '',
+    writeInput: (termId, data) => {
+      const t = terms.get(termId);
+      if (!t) return;
+      // 两步写入红线：msg 与 \r 分 chunk，隔 400ms（scheduleAutoContinue 的在案教训）
+      try { t.proc.write(data); } catch (e) { remoteLog('write err: ' + e.message); return; }
+      setTimeout(() => { try { t.proc.write('\r'); } catch (e) { remoteLog('CR err: ' + e.message); } }, 400);
+    },
+    hasSession: termId => terms.has(termId),
+  };
+}
+// TUI 就绪后注入（哨兵模式复制自 scheduleAutoContinue 的核心，去掉重启 marker 轮询；
+// 两处刻意并存不去重——scheduleAutoContinue 已生产验证，改一处想另一处）
+const INJECT_SENTINEL = 'shift+tab';
+function injectWhenReady(t, msg) {
+  if (!t) return;
+  let fired = false;
+  const fire = how => {
+    if (fired) return; fired = true;
+    remoteLog('inject fire(' + how + ') pid=' + (t.proc && t.proc.pid));
+    try { t.proc.write(msg); } catch (e) { remoteLog('write err: ' + e.message); return; }
+    setTimeout(() => { try { t.proc.write('\r'); } catch (e) { remoteLog('CR err: ' + e.message); } }, 400);
+  };
+  if ((t.recent || '').includes(INJECT_SENTINEL)) { fire('sentinel-early'); return; }
+  let tail = '';
+  t.proc.onData(data => {
+    if (fired) return;
+    tail = (tail + data).slice(-400);
+    if (tail.includes(INJECT_SENTINEL)) fire('sentinel');
+  });
+  setTimeout(() => fire('fallback'), 20000);
+}
+function ensureRemote() {
+  if (remoteServer || remoteStarting) return remoteStarting;
+  if (!config.remoteEnabled) return null;
+  const ip = pickLanIp();
+  if (!ip) { remoteLog('无局域网 IPv4，远程不启动'); return null; }
+  if (!config.remoteToken) { config.remoteToken = crypto.randomBytes(24).toString('base64url'); saveConfig(); }
+  const srv = createRemoteServer({
+    host: ip, port: config.remotePort,
+    getToken: () => config.remoteToken,
+    ctx: buildRemoteCtx(), log: remoteLog,
+  });
+  remoteStarting = srv.start()
+    .then(url => { remoteServer = srv; remoteUrl = url; remoteHost = ip; remoteStarting = null; remoteLog('listening ' + url); return url; })
+    .catch(e => { remoteStarting = null; remoteLog('启动失败(端口占用?): ' + ((e && e.message) || e)); return null; });
+  return remoteStarting;
+}
+function teardownRemote() {
+  const srv = remoteServer;
+  remoteServer = null; remoteStarting = null; remoteUrl = null; remoteHost = null;
+  if (srv) srv.stop().catch(() => { });
+}
+function remotePairInfo() {
+  if (!config.remoteEnabled) { config.remoteEnabled = true; saveConfig(); }
+  // Promise.resolve 包一层：ensureRemote 在"已启动/不可启动"时返回 null
+  return Promise.resolve(ensureRemote()).then(() => {
+    const full = remoteUrl ? pairUrl(remoteHost, config.remotePort, config.remoteToken) : null;
+    return { enabled: !!config.remoteEnabled, url: full, qrSvg: full ? qrSvg(full) : '', token: config.remoteToken };
+  });
+}
+ipcMain.handle('remote:state', () => ({ enabled: !!config.remoteEnabled, url: remoteUrl }));
+ipcMain.handle('remote:set-enabled', (_e, on) => {
+  if (on) {
+    config.remoteEnabled = true; saveConfig();
+    // Promise.resolve 包一层：无局域网 IP 时 ensureRemote() 返回 null，直接 .then 会 TypeError
+    return Promise.resolve(ensureRemote()).then(() => ({ enabled: true }));
+  }
+  config.remoteEnabled = false; saveConfig(); teardownRemote(); return { enabled: false };
+});
+ipcMain.handle('remote:pair-info', () => remotePairInfo());
+ipcMain.handle('remote:regenerate-token', () => {
+  config.remoteToken = crypto.randomBytes(24).toString('base64url'); saveConfig();
+  if (remoteServer) remoteServer.kickAll('token 已重新生成');
+  return remotePairInfo();
 });
 
 // ---------- 后台服务(Strata / Hindsight) ----------
@@ -1238,6 +1349,7 @@ app.whenReady().then(() => {
   startWatch();
   ensureQlBridge(); // 接管桥管道服务器（计划②；不依赖 win，ready 即起）
   ensureQlOpsStack(); // 接管桥 CDP 栈（计划② Task 4；getWc 惰性取 qlViews，不依赖 win）
+  if (config.remoteEnabled) ensureRemote(); // 手机远程 sidecar（不依赖 win；关窗进托盘后仍存活）
   pruneStatuslineCache();
   watchUsage();
   setInterval(() => send('usage:update', readUsage()), 60000);
