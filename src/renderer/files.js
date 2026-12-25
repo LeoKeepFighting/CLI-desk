@@ -241,7 +241,7 @@ function scheduleHover(r, ev) {
   }, 220);
 }
 // ---------------- 网页链接 ----------------
-// 网页链接打开方式：quicklook 速览窗（默认）| ego 独立 ego 窗口 | system 系统浏览器
+// 网页链接打开方式：quicklook 速览窗（默认）| system 系统浏览器
 const linkTarget = () => state.platform !== 'win32' ? 'system' : (state.config.linkTarget || 'quicklook');
 async function openWebLink(url) {
   hideThumb();
@@ -249,8 +249,8 @@ async function openWebLink(url) {
   if (target === 'quicklook') { qlOpenWeb(url); return; }
   let host = url;
   try { host = new URL(url).host; } catch { }
-  const r = target === 'ego' ? await api.openInEgo(url) : await api.openExternal(url);
-  if (r && r.ok) toast(r.via === 'ego' ? `已在 ego 中打开 ${host}` : `已用浏览器打开 ${host}`);
+  const r = await api.openExternal(url);
+  if (r && r.ok) toast(`已用浏览器打开 ${host}`);
 }
 function scheduleUrlHover(url, ev) {
   clearTimeout(thumbTimer);
@@ -261,7 +261,7 @@ function scheduleUrlHover(url, ev) {
     const box = $('#img-hover');
     const shown = url.length > 90 ? url.slice(0, 87) + '…' : url;
     box.innerHTML = `<div class="ih-file"><span class="ih-icon">${icon('globe', 20)}</span>
-      <div class="ih-ftext"><div class="ih-name">${{ quicklook: '点击在右侧速览窗打开', ego: '点击在 ego 中打开', system: '点击用浏览器打开' }[linkTarget()]}</div><div class="ih-dim">${esc(shown)}</div></div></div>`;
+      <div class="ih-ftext"><div class="ih-name">${{ quicklook: '点击在右侧速览窗打开', system: '点击用浏览器打开' }[linkTarget()]}</div><div class="ih-dim">${esc(shown)}</div></div></div>`;
     box.classList.remove('hidden');
     placeThumb(x, y);
   }, 350);

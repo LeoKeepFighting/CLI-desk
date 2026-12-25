@@ -1115,8 +1115,8 @@ function settingsModal() {
     </div>` : ''}
     <div class="field">
       <div class="field-label">网页链接打开方式</div>
-      ${segmented('s-link', [['quicklook', '右侧速览窗'], ['ego', 'ego 独立窗口'], ['system', '系统浏览器']], c.linkTarget || 'quicklook')}
-      <div class="field-hint">速览窗和 ego 独立窗口都需要装 ego lite（只支持 Windows）；没装时自动用系统浏览器。</div>
+      ${segmented('s-link', [['quicklook', '右侧速览窗'], ['system', '系统浏览器']], c.linkTarget || 'quicklook')}
+      <div class="field-hint">速览窗只支持 Windows；其他环境自动用系统浏览器。</div>
     </div>
     <div class="field">
       <div class="field-label">启动 claude 时附加的参数</div>
