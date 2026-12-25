@@ -995,6 +995,19 @@ ipcMain.on('ql:nav', (_e, hwnd, n) => { egoHelper.call('appcmd', [hwnd, n]); });
 ipcMain.handle('ql:close', (_e, hwnd) => { qlDiag('[close] ' + hwnd); return egoHelper.call('close', [hwnd]); });
 app.on('will-quit', () => { if (egoHelper.proc) try { egoHelper.proc.kill(); } catch { } });
 
+// ---------- 速览窗内嵌 view（WebContentsView）----------
+const { createQlViews } = require('./ql-views');
+let qlViews = null;
+function ensureQlViews() {
+  if (!qlViews && win) qlViews = createQlViews({ win, emit: ev => { try { win.webContents.send('ql:event', ev); } catch { } } });
+  return qlViews;
+}
+ipcMain.handle('ql:view-open', (_e, { tabId, url }) => { const q = ensureQlViews(); if (q) q.open(tabId, url); });
+ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => { const q = ensureQlViews(); if (q) q.setBounds(tabId, rect); });
+ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); });
+ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if (q) q.nav(tabId, n); });
+ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); if (q) q.close(tabId); });
+
 // ---------- agent 窗口自动认领 ----------
 // agent 用 ego-browser CLI 在同一个 ego 实例里开页面：每个任务空间对应一个（初始隐藏的）顶层窗口，
 // 页面上桌面不出现独立窗口。这里定期找"没被速览窗认领的 ego 顶层窗口"（findfree 含隐藏窗口），
