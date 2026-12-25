@@ -6,11 +6,11 @@
 const { BrowserWindow } = require('electron');
 const path = require('node:path');
 
-const MARGIN = 12; // 悬浮窗四周留边（CSS 阴影画在留边里）
-const CHROME = 84; // shell 外壳高度：标签行 40 + 首栏 44（与 panel-shell.html 一致）
-const GAP = 8;     // 悬浮窗卡片与主窗右缘的间隙
+const MARGIN = 8;    // 悬浮窗四周留边（CSS 阴影画在留边里）
+const ALIGNED = 2;   // 卡片与主窗的视觉间隙：上下右都贴到 2px（用户验收：要贴合）
+const CHROME = 84;   // shell 外壳高度：标签行 40 + 首栏 44（与 panel-shell.html 一致）
 
-function createFlyout({ getWin, getQlViews }) {
+function createFlyout({ getWin, getQlViews, onShellReady }) {
   let fly = null;
   let cardW = 480, cardH = 720;
   let activeTab = null;
@@ -25,17 +25,32 @@ function createFlyout({ getWin, getQlViews }) {
     return { x: MARGIN, y: MARGIN + CHROME, width: cardW, height: Math.max(0, cardH - CHROME) };
   }
 
-  // 跟主窗走：x 贴主窗右缘 + 间隙，y/高度对齐主窗（无边框窗 bounds 即可见矩形）
+  // 悬浮窗窗口矩形：卡片贴主窗右/上/下各 ALIGNED，四周外扩 MARGIN 画阴影
+  function windowRect(mb) {
+    return {
+      x: mb.x + mb.width + ALIGNED - MARGIN, y: mb.y + ALIGNED - MARGIN,
+      width: cardW + MARGIN * 2, height: Math.max(0, mb.height - ALIGNED * 2) + MARGIN * 2,
+    };
+  }
+
+  // 跟主窗走：位置/高度对齐主窗（无边框窗 bounds 即可见矩形）
   function follow() {
     if (!isActive()) return;
     const mb = mainBounds(); if (!mb) return;
-    cardH = mb.height;
-    fly.setBounds({
-      x: mb.x + mb.width + GAP - MARGIN, y: mb.y,
-      width: cardW + MARGIN * 2, height: cardH + MARGIN * 2,
-    });
+    cardH = Math.max(0, mb.height - ALIGNED * 2);
+    fly.setBounds(windowRect(mb));
     const q = getQlViews();
     if (q && activeTab && q.has(activeTab)) { q.reparent(activeTab, fly); q.setBounds(activeTab, viewRect()); }
+  }
+
+  // 外壳左缘拖拽调宽：dx>0=鼠标右移=收窄（左缘右移），左拖加宽
+  function resizeBy(dx) {
+    if (!isActive() || !dx) return;
+    cardW = Math.max(320, Math.min(900, cardW - dx));
+    const mb = mainBounds(); if (!mb) return;
+    fly.setBounds(windowRect(mb));
+    const q = getQlViews();
+    if (q && activeTab && q.has(activeTab)) q.setBounds(activeTab, viewRect());
   }
 
   function enter(tabId, panelW) {
@@ -49,15 +64,16 @@ function createFlyout({ getWin, getQlViews }) {
     }
     const mb = mainBounds(); if (!mb) return false;
     cardW = Math.max(320, Math.min(900, panelW || cardW));
-    cardH = mb.height;
+    cardH = Math.max(0, mb.height - ALIGNED * 2);
+    const wr = windowRect(mb);
     fly = new BrowserWindow({
-      width: cardW + MARGIN * 2, height: cardH + MARGIN * 2,
-      x: mb.x + mb.width + GAP - MARGIN, y: mb.y,
+      width: wr.width, height: wr.height, x: wr.x, y: wr.y,
       frame: false, transparent: true, resizable: false,
       skipTaskbar: true, hasShadow: false, show: false,
       webPreferences: { preload: path.join(__dirname, 'flyout-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
     });
     fly.on('closed', () => { fly = null; activeTab = null; });
+    fly.webContents.once('did-finish-load', () => { if (onShellReady) onShellReady(); }); // 外壳就绪→重推快照
     fly.loadFile(path.join(__dirname, 'renderer', 'panel-shell.html'));
     activeTab = tabId;
     if (!q.reparent(tabId, fly)) { // 迁移失败：降级回窗内停靠
@@ -82,7 +98,7 @@ function createFlyout({ getWin, getQlViews }) {
   function showAfterRestore() { if (isActive()) { try { fly.showInactive(); } catch { } } }
   function dispose() { if (fly && !fly.isDestroyed()) { try { fly.close(); } catch { } } fly = null; activeTab = null; }
 
-  return { enter, exit, follow, hideForMinimize, showAfterRestore, dispose, isActive, shell, tab };
+  return { enter, exit, follow, resizeBy, hideForMinimize, showAfterRestore, dispose, isActive, shell, tab };
 }
 
 module.exports = { createFlyout, CHROME, MARGIN };

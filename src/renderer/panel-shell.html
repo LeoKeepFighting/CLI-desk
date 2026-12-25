@@ -17,10 +17,15 @@
   #shell-head { height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); }
   #shell-body { flex: 1; }
   .pv-tab { flex-shrink: 0; }
+  /* 左缘拖拽调宽（用户验收：悬浮窗要能向右拖大）：左拖加宽、右拖收窄 */
+  #shell-resizer { position: absolute; left: 0; top: 0; bottom: 0; width: 10px; cursor: col-resize; z-index: 5; }
+  #shell-resizer::after { content: ''; position: absolute; top: 30%; bottom: 30%; left: 4px; width: 2px; border-radius: 2px; background: transparent; transition: background .15s; }
+  #shell-resizer:hover::after { background: var(--clay, #c96442); }
 </style>
 </head>
 <body>
 <div id="shell">
+  <div id="shell-resizer" title="拖动调整宽度"></div>
   <div id="shell-tabs"></div>
   <div id="shell-head">
     <button class="pv-btn" data-w="back" title="后退"><span data-icon="back" data-size="16" data-stroke="2"></span></button>

@@ -1349,10 +1349,18 @@ ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if 
 // 状态单一来源在主渲染进程，悬浮窗外壳只收快照/发命令。
 const { createFlyout } = require('./flyout');
 let qlFlyout = null;
-function ensureQlFlyout() { if (!qlFlyout) qlFlyout = createFlyout({ getWin: () => win, getQlViews: () => qlViews }); return qlFlyout; }
+function ensureQlFlyout() {
+  if (!qlFlyout) qlFlyout = createFlyout({
+    getWin: () => win, getQlViews: () => qlViews,
+    // shell 加载完才收得到快照：就绪时让渲染进程重推一次（否则外壳标签行空白竞态）
+    onShellReady: () => { if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-resync'); } catch { } } },
+  });
+  return qlFlyout;
+}
 ipcMain.on('ql:flyout-report', (_e, rep) => {
   const f = ensureQlFlyout();
   const want = !!(rep && rep.open && rep.web === 'web' && win && !win.isDestroyed() && !win.isMaximized());
+  if (qlAnimDriver) qlAnimDriver.stop(); // 迁父前停插值，防旧 rect 覆盖悬浮窗 bounds
   if (want) {
     const ok = f.enter(String(rep.tabId), rep.panelW);
     try { win.webContents.send('ql:flyout-state', { active: ok, tabId: String(rep.tabId) }); } catch { }
@@ -1362,7 +1370,11 @@ ipcMain.on('ql:flyout-report', (_e, rep) => {
   }
 });
 ipcMain.on('ql:flyout-snap', (_e, snap) => { const s = qlFlyout && qlFlyout.shell(); if (s && !s.isDestroyed()) { try { s.webContents.send('flyout-snap', snap); } catch { } } });
-ipcMain.on('ql:flyout-cmd', (_e, cmd) => { if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-cmd', cmd); } catch { } } });
+ipcMain.on('ql:flyout-cmd', (_e, cmd) => {
+  // rw=外壳左缘拖拽调宽（主进程自己消化）；其余命令转发主渲染进程合成点击
+  if (cmd && typeof cmd.rw === 'number' && qlFlyout) qlFlyout.resizeBy(cmd.rw);
+  if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-cmd', cmd); } catch { } }
+});
 // ---------- 速览网页:缩放 / 翻译成中文(用户需求 2026-12-25)----------
 // 缩放:factor=1.2^level(E45 实测,level 0.5≈+9.5%,步长 ±0.5≈±10%);Chromium 按站点记忆缩放,
 // 导航后须重放本页设定(did-navigate 重放,每 tab 只挂一次)。范围 [-3,5] ≈ 58%~249%。
@@ -1547,6 +1559,12 @@ ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
   if (!q || !tabId || !from || !to) return;
   const okRect = r => [r.x, r.y, r.width, r.height].every(Number.isFinite) && r.width >= 0 && r.height >= 0;
   if (!okRect(from) || !okRect(to)) return;
+  // 悬浮窗模式：该 tab 的 view 在悬浮窗里，rect 却是主窗坐标——插值会把错 bounds 写进悬浮窗（网页严重错位）。
+  // 停掉旧插值并直接返回，bounds 归 enter/exit/follow 管。
+  if (qlFlyout && qlFlyout.isActive() && qlFlyout.tab() === tabId) {
+    if (qlAnimDriver) qlAnimDriver.stop();
+    return;
+  }
   const size = win.getContentSize();
   const a = slotToViewBounds(from, size); // from 侧 clamp 防越界（Review Focus 2）
   const b = to; // to 允许越出窗口（关闭时网页滑出右缘退场；子 view 会被窗口裁剪，不会重排）
@@ -1659,13 +1677,17 @@ function createWindow() {
   win.on('resize', () => { if (qlFlyout && qlFlyout.isActive()) qlFlyout.follow(); });
   win.on('hide', () => { if (qlFlyout) qlFlyout.hideForMinimize(); });
   win.on('show', () => { if (qlFlyout) qlFlyout.showAfterRestore(); });
+  // 窗口化/最大化态推给渲染进程：悬浮闸门要同步判定（开面板当帧就得决定有没有内开动画）
+  const sendWinMode = () => { if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-winmode', { maximized: win.isMaximized() }); } catch { } } };
+  win.webContents.once('did-finish-load', sendWinMode);
   win.on('maximize', () => {
+    sendWinMode();
     if (qlFlyout && qlFlyout.isActive()) {
       qlFlyout.exit();
-      if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-state', { active: false }); } catch { } }
+      try { win.webContents.send('ql:flyout-state', { active: false }); } catch { }
     }
   });
-  win.on('unmaximize', () => { if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-reeval'); } catch { } } });
+  win.on('unmaximize', () => { sendWinMode(); if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-reeval'); } catch { } } });
   win.on('closed', () => { if (qlFlyout) qlFlyout.dispose(); }); // 主窗真销毁（退出）：悬浮窗不留孤儿
 }
 

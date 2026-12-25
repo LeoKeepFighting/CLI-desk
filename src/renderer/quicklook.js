@@ -8,7 +8,8 @@
 // 收起速览窗不会关掉标签；× 关普通标签、收起任务页（进后台角标）；右键菜单按标签身份判定：用户网页=交给 agent，挂接页=取消接管/彻底关闭，agent 页=彻底关闭。
 // ==========================================================================
 
-const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false, ctxOpen: false, flyout: false };
+// flyoutGate=窗口化即 true：压滑入插值/panel-in 闪帧（开面板当帧判定）；flyout=主进程确认悬浮已起才 true：隐藏主窗面板
+const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false, ctxOpen: false, flyout: false, flyoutGate: false, flyoutActive: false, winMax: false };
 const qlDiag = m => api.qlDiag(m); // 诊断日志（E:\Workstation\99-temp\ql-diag.log）
 const QL_MAX_WEB = 8;
 const QL_RECENT_FILES = 5;
@@ -206,6 +207,8 @@ function qlRememberUrl(url) {
 // ---------------- 网页的面板 ----------------
 // 网页标签：内容区只是 .web-slot 占位，真正的画面是浮在 DOM 之上的 WebContentsView
 function qlShowView(it) {
+  // 闸门在 openPanel 之前判定：窗口化当帧即压动画（迁父失败回退窗内停靠时面板不会消失）
+  ql.flyoutGate = !ql.winMax;
   const wasOpen = panel.open; // 只有"面板从关到开"才滑入；面板已开的标签切换不滑
   const ui = openPanel(it.kind, {
     onResize: qlPlace,
@@ -264,8 +267,8 @@ function qlShowView(it) {
   ui.body.innerHTML = `<div class="web-slot">${msg}</div>`;
   qlObserveSlot();
   if (!ql.covered) {
-    if (ql.flyout) {
-      // 悬浮窗模式：view 已迁悬浮窗、bounds 由主进程直设，无滑入动画；可见性照旧管理
+    if (ql.flyoutGate || ql.flyout) {
+      // 悬浮态：view 在悬浮窗、bounds 由主进程直设，无滑入动画；可见性照旧管理
       api.qlViewShow({ tabId: it.id, visible: true });
     } else {
       const r = wasOpen ? null : qlSlotRect();
@@ -509,7 +512,7 @@ panel.onNew = qlNewStart;
 // 关闭动画：有活动 view 标签才退场。网页无 alpha 不能渐隐——只滑 14px 肉眼看不出移动，
 // 面板淡出后网页还亮着才消失很突兀；所以让网页滑出窗口右缘（真"滑走"），面板框照常淡出+14px。
 panel.onCloseAnim = () => {
-  if (ql.flyout) return null; // 悬浮窗模式：view 在悬浮窗里，滑出主窗右缘不成立；closePanel 走立即收起分支
+  if (ql.flyoutActive) return null; // 悬浮窗模式：view 在悬浮窗里，滑出主窗右缘不成立；closePanel 走立即收起分支
   const it = qlActive();
   if (!it || !isWebTab(it)) return null;
   const r = qlSlotRect();
@@ -548,7 +551,10 @@ document.addEventListener('click', e => {
 // 点击回传此处合成点击隐藏 DOM 执行，所有既有 handler 原样复用。
 function qlApplyFlyoutHidden() {
   const el = $('#side-panel');
-  if (ql.flyout && panel.open) el.classList.add('hidden'); // 只加不减：hidden 的移除归 openPanel/closePanel 生命周期
+  if (ql.flyout && panel.open) { // 只加不减：hidden 的移除归 openPanel/closePanel/退悬浮 生命周期
+    el.classList.add('hidden');
+    $('#panel-resizer')?.classList.add('hidden');
+  }
 }
 function qlFlyoutSnap() {
   if (!ql.flyout || !api.qlFlyoutSnap) return;
@@ -561,11 +567,22 @@ function qlFlyoutSnap() {
 }
 api.onFlyoutState(s => {
   const active = !!(s && s.active);
-  ql.flyout = active;
-  if (!active && panel.open) $('#side-panel').classList.remove('hidden'); // 悬浮回窗内：面板恢复显示
+  ql.flyoutActive = active;
+  ql.flyout = active; // 主进程确认才隐藏主窗面板；迁父失败回 false → 面板保持窗内可见
+  if (!active && panel.open) { // 悬浮回窗内：面板与调宽条恢复显示
+    $('#side-panel').classList.remove('hidden');
+    $('#panel-resizer')?.classList.remove('hidden');
+  }
   qlApplyFlyoutHidden();
   if (active) qlFlyoutSnap();
 });
+api.onFlyoutWinmode(s => {
+  ql.winMax = !!(s && s.maximized);
+  ql.flyoutGate = !ql.winMax;
+  qlApplyFlyoutHidden();
+  if (ql.flyout) qlFlyoutSnap();
+});
+api.onFlyoutResync(() => qlFlyoutSnap()); // 外壳加载完重推快照（补标签行竞态）
 api.onFlyoutCmd(c => {
   if (!c) return;
   const q = sel => document.querySelector('#side-panel ' + sel);

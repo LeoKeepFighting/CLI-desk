@@ -28,3 +28,12 @@ $('#shell-head').addEventListener('click', e => {
   const b = e.target.closest('[data-w]');
   if (b) window.flyout.sendCmd({ w: b.dataset.w });
 });
+
+// 左缘拖拽调宽：逐事件发 movementX，主进程累计改 cardW（右拖收窄/左拖加宽）
+$('#shell-resizer').addEventListener('mousedown', e => {
+  e.preventDefault();
+  const mv = ev => { if (ev.movementX) window.flyout.sendCmd({ rw: ev.movementX }); };
+  const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); };
+  document.addEventListener('mousemove', mv);
+  document.addEventListener('mouseup', up);
+});

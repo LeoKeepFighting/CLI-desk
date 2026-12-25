@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('api', {
   qlFlyoutReport: rep => ipcRenderer.send('ql:flyout-report', rep),
   qlFlyoutSnap: snap => ipcRenderer.send('ql:flyout-snap', snap),
   onFlyoutState: cb => ipcRenderer.on('ql:flyout-state', (_e, s) => cb(s)),
+  onFlyoutWinmode: cb => ipcRenderer.on('ql:flyout-winmode', (_e, s) => cb(s)),
+  onFlyoutResync: cb => ipcRenderer.on('ql:flyout-resync', () => cb()),
   onFlyoutReeval: cb => ipcRenderer.on('ql:flyout-reeval', () => cb()),
   onFlyoutCmd: cb => ipcRenderer.on('ql:flyout-cmd', (_e, c) => cb(c)),
   onQlEvent: cb => ipcRenderer.on('ql:event', (_e, ev) => cb(ev)),
