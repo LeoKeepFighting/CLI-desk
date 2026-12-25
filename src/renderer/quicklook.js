@@ -264,7 +264,7 @@ function qlShowView(it) {
         setBtn(to, to ? '恢复原文' : '翻译成中文', false);
         if (!to) toast('已恢复原文(页面重载)');
         else if (!r.count) toast('该页没有需要翻译的内容');
-        else toast(`已翻译成中文(${r.count} 段${r.failed ? ',' + r.failed + ' 段失败' : ''})`);
+        else toast(`已翻译成中文(${r.count} 段${r.failed ? ',' + r.failed + ' 段失败' : ''}${r.source === 'strata' ? ',Strata 回退较慢' : ''})`);
       } else {
         setBtn(it.translated, it.translated ? '恢复原文' : '翻译成中文', false); // 失败时按钮回真实态,不留忙碌假象
         toast('翻译失败:' + ((r && r.error) || '未知错误'));

@@ -1367,10 +1367,11 @@ ipcMain.handle('ql:view-zoom', (_e, { tabId, action }) => {
   }
   return { ok: true, level: next, pct: Math.round(Math.pow(1.2, next) * 100) };
 });
-// 翻译成中文(2026-12-25 二次改版:谷歌 widget → Strata 本地模型。用户反馈谷歌版没反应;
-// 本地网关 127.0.0.1 免代理免 CSP 免密钥,质量/对齐实测过关):
-// 提取页面文本节点 → /v1/messages 分批翻译(1600 字符/批,实测 ~6s/批、~100 tok/s、服务端串行)
-// → 逐批写回 DOM(渐进生效,首批 ~7s 可见)。恢复原文 = 重载(DOM 替换无残留,不再有 cookie)。
+// 翻译成中文(2026-12-25 二次改版:谷歌 widget → Strata 本地模型;2026-12-26 三次改版:
+// 用户嫌 Strata 慢要求换 Bing → 实测 Bing 免密钥端点 205/旧端点已死/Google 被风控 →
+// 用户定"换其他免费源" → MyMemory 免密钥主源(逐条 GET、并发 4、显式语言对+启发式源语言检测),
+// 配额/网络失败自动回退 Strata):
+// 提取页面文本节点 → 分批翻译 → 逐批写回 DOM(渐进生效)。恢复原文 = 重载(DOM 替换无残留)。
 // 实测数据在 99-temp 探针(已删):单批 1604 字符 6.3s/630out、3 并发总耗时=串行和 → 并发 2 即可。
 const QL_EXTRACT_JS = `(function(){
   if (!document.body) return JSON.stringify({ gen: 0, texts: [] });
@@ -1452,6 +1453,28 @@ async function qlStrataTranslate(model, arr) {
   if (!Array.isArray(parsed) || parsed.length !== arr.length) throw new Error('批次对齐失败');
   return parsed.map(String);
 }
+// MyMemory 免密钥源(2026-12-26 用户要求换源:Bing 免密钥端点实测 205/已死,Google 被风控,
+// 最终实测 MyMemory 可用且质量过关):单条 GET、显式语言对;匿名配额有限,配额/网络失败回退 Strata
+const QL_MM_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+async function qlMyMemoryOne(text, src) {
+  const u = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(src)}|zh-CN`;
+  const r = await fetch(u, { headers: { 'user-agent': QL_MM_UA }, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error('MyMemory HTTP ' + r.status);
+  const j = await r.json();
+  if (j.quotaFinished) throw new Error('MyMemory 配额用完');
+  const t = j && j.responseData && j.responseData.translatedText;
+  if (!t) throw new Error('MyMemory 空响应');
+  return String(t);
+}
+function qlDetectLang(texts) { // 提取阶段已滤掉大部分中文节点;这里判残余源语言(MyMemory 要显式语言对)
+  const s = texts.join(' ').slice(0, 3000);
+  const n = re => (s.match(re) || []).length;
+  const kana = n(/[\u3040-\u30ff]/g), hangul = n(/[\uac00-\ud7af]/g), cyr = n(/[\u0400-\u04ff]/g), cjk = n(/[\u4e00-\u9fff]/g);
+  if (kana >= 5 && kana * 5 > cjk) return 'ja';
+  if (hangul >= 5) return 'ko';
+  if (cyr > 20) return 'ru';
+  return 'en'; // 拉丁系默认 en;误判时质量下降但仍出译文,失败走 Strata 回退
+}
 const qlTranslating = new Set(); // 同页翻译去重:进行中拒重复发起(双管道并发会错位写回)
 const qlTransGen = new Map(); // tabId→翻译代际:中断/恢复时加代,旧循环下一批检查即退出(用户验收:翻译可中断)
 ipcMain.handle('ql:view-translate', async (_e, { tabId, to, abort }) => {
@@ -1474,30 +1497,53 @@ ipcMain.handle('ql:view-translate', async (_e, { tabId, to, abort }) => {
     const texts = Array.isArray(ex.texts) ? ex.texts : [];
     if (!texts.length) return { ok: true, count: 0 };
     const chunks = qlChunkTexts(texts);
-    const model = await qlStrataModel();
-    let applied = 0, failed = 0;
-    const runChunk = async ch => {
-      let arr = null;
-      for (let attempt = 0; attempt < 2 && !arr; attempt++) {
-        try { arr = await qlStrataTranslate(model, ch.map(x => x.text)); } catch { }
-      }
-      if (!arr) { failed += ch.length; return; }
-      const map = {};
-      ch.forEach((x, k) => { map[x.gi] = arr[k]; }); // 全局节点序号 → 译文(按批内位置对齐)
-      if (qlTransGen.get(tabId) !== myGen) return; // 已中断:本批不再写回
+    const src = qlDetectLang(texts);
+    if (src === 'zh-CN') return { ok: true, count: 0 };
+    let applied = 0, failed = 0, aborted = false, usedStrata = false;
+    const applyChunk = async (ch, map) => { // 写回 DOM;中断返回 false
+      if (qlTransGen.get(tabId) !== myGen) return false;
       try {
         const n = parseInt(await wc.executeJavaScript(qlApplyJs(map, ex.gen)), 10);
         applied += Number.isFinite(n) ? n : 0;
       } catch { }
+      return true;
     };
-    let aborted = false;
-    for (let i = 0; i < chunks.length; i += 2) { // 服务端串行,并发 2 只是排队重叠
-      if (qlTransGen.get(tabId) !== myGen) { aborted = true; break; } // 已中断:停止后续批次
-      await Promise.all(chunks.slice(i, i + 2).map(runChunk));
+    // 主源 MyMemory:逐条 GET、批内并发 4(免密钥、快);配额/网络/空响应失败回退 Strata
+    let mmErr = null;
+    outer: for (let i = 0; i < chunks.length; i += 2) {
+      if (qlTransGen.get(tabId) !== myGen) { aborted = true; break; }
+      const ch = chunks[i].concat(chunks[i + 1] || []);
+      const map = {};
+      try {
+        for (let b = 0; b < ch.length; b += 4) {
+          if (qlTransGen.get(tabId) !== myGen) { aborted = true; break outer; }
+          await Promise.all(ch.slice(b, b + 4).map(async x => { map[x.gi] = await qlMyMemoryOne(x.text, src); }));
+        }
+      } catch (e) { mmErr = e; break; }
+      if (!(await applyChunk(ch, map))) { aborted = true; break; }
+    }
+    if (!mmErr && !aborted && applied) return { ok: true, count: applied, source: 'mymemory' };
+    if (!aborted) { // 回退 Strata(本地模型,慢但始终可用)
+      usedStrata = true;
+      const model = await qlStrataModel();
+      const runChunk = async ch => {
+        let arr = null;
+        for (let attempt = 0; attempt < 2 && !arr; attempt++) {
+          try { arr = await qlStrataTranslate(model, ch.map(x => x.text)); } catch { }
+        }
+        if (!arr) { failed += ch.length; return; }
+        const map = {};
+        ch.forEach((x, k) => { map[x.gi] = arr[k]; }); // 全局节点序号 → 译文(按批内位置对齐)
+        await applyChunk(ch, map);
+      };
+      for (let i = 0; i < chunks.length; i += 2) { // 服务端串行,并发 2 只是排队重叠
+        if (qlTransGen.get(tabId) !== myGen) { aborted = true; break; } // 已中断:停止后续批次
+        await Promise.all(chunks.slice(i, i + 2).map(runChunk));
+      }
     }
     if (aborted) return { ok: true, aborted: true, count: applied };
-    if (!applied) return { ok: false, error: failed ? '翻译失败:Strata 未响应(可在面板启动 Strata 后重试)' : '没有可翻译的内容' };
-    return { ok: true, count: applied, failed };
+    if (!applied) return { ok: false, error: (mmErr ? `MyMemory 不可用(${(mmErr && mmErr.message) || mmErr});` : '') + (failed ? 'Strata 也未响应(可在面板启动 Strata 后重试)' : '没有可翻译的内容') };
+    return { ok: true, count: applied, failed, source: usedStrata ? 'strata' : 'mymemory' };
   } catch (err) {
     const msg = String((err && err.message) || err);
     if (/destroyed|closed|crashed|detached/i.test(msg)) return { ok: false, error: '页面已变化,请重新点「译」' };
