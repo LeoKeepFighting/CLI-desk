@@ -31,8 +31,6 @@ app.whenReady().then(async () => {
     const a = p && p.action;
     if (a === 'takeOver') stubState = Object.assign({}, stubState, { ownership: 'user' });
     if (a === 'handBack') stubState = Object.assign({}, stubState, { ownership: 'agent' });
-    if (a === 'stopTask') stubState = Object.assign({}, stubState, { paused: true });
-    if (a === 'resumeTask') stubState = Object.assign({}, stubState, { paused: false });
     e.sender.send('ql-ctl-state', stubState);
   });
 
@@ -71,19 +69,6 @@ app.whenReady().then(async () => {
   // ④ handBack 往返 → 遮罩回来
   await js("(() => { const b = [...document.querySelectorAll('#ql-bridge-bar button')].find(x => x.textContent.trim() === '归还 agent'); if (!b) return 'no-btn'; b.click(); return 'ok'; })()");
   await waitFor(async () => (await js("document.getElementById('ql-bridge-mask').style.display")) === 'block', 3000, 'mask back after handBack');
-
-  // ④b 停止任务=暂停（用户验收迭代）：遮罩让路 + 按钮变「继续任务」+ 接管按钮隐藏；继续后还原
-  await js("(() => { const b = [...document.querySelectorAll('#ql-bridge-bar button')].find(x => x.textContent.trim() === '停止任务'); if (!b) return 'no-btn'; b.click(); return 'ok'; })()");
-  await waitFor(async () => (await js("document.getElementById('ql-bridge-mask').style.display")) === 'none', 3000, 'mask hidden after stopTask(pause)');
-  const afterStop = await js("document.getElementById('ql-bridge-bar').textContent");
-  if (!afterStop.includes('继续任务')) fail('pause button should be 继续任务: ' + afterStop);
-  if (!afterStop.includes('已暂停')) fail('pause status text wrong: ' + afterStop);
-  const takeDisp = await js("(() => { const b = [...document.querySelectorAll('#ql-bridge-bar button')].find(x => /接管|归还/.test(x.textContent)); return b ? b.style.display : 'no-btn'; })()");
-  if (takeDisp !== 'none') fail('takeBtn should hide while paused: ' + takeDisp);
-  await js("(() => { const b = [...document.querySelectorAll('#ql-bridge-bar button')].find(x => x.textContent.trim() === '继续任务'); if (!b) return 'no-btn'; b.click(); return 'ok'; })()");
-  await waitFor(async () => (await js("document.getElementById('ql-bridge-mask').style.display")) === 'block', 3000, 'mask back after resumeTask');
-  const afterResume = await js("document.getElementById('ql-bridge-bar').textContent");
-  if (!afterResume.includes('停止任务') || !afterResume.includes('🤖 Agent 正在控制')) fail('resume should restore bar: ' + afterResume);
 
   // ⑤ 焦点探测（Electron 45，spec builder-note 遗留）：打印结果记入 ledger
   const view = qv._views.get('t1');

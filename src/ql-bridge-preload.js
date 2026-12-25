@@ -12,7 +12,7 @@ const { ipcRenderer } = require('electron');
 const BRAND = '#c96442';
 const Z = 2147483647;
 const TOAST_TEXT = '围观中——点「接管」即可操作';
-const STATUS = { agent: '🤖 Agent 正在控制', user: '你已接管', paused: '⏸ 已暂停 · 点「继续任务」恢复' };
+const STATUS = { agent: '🤖 Agent 正在控制', user: '你已接管' };
 
 let injected = false;
 let toastOnce = false;
@@ -77,12 +77,7 @@ function build() {
   };
   el.takeBtn = mkBtn('接管', null, { background: BRAND });
   el.takeBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action: agentMode ? 'takeOver' : 'handBack' }); });
-  el.stopBtn = mkBtn('停止任务', null, {});
-  // 停止/继续二态（用户验收迭代）：暂停中点它=恢复任务，动作随 pausedMode 翻转
-  el.stopBtn.addEventListener('click', e => {
-    e.preventDefault(); e.stopPropagation();
-    ipcRenderer.send('ql-ctl-action', { action: pausedMode ? 'resumeTask' : 'stopTask' });
-  });
+  el.stopBtn = mkBtn('停止任务', 'stopTask', {});
   // 一次性轻提示（首次被拦点击弹，2.5s 自隐，每文档一次）
   el.toast = mk('ql-bridge-toast', st({
     position: 'fixed', left: '50%', bottom: '64px', transform: 'translateX(-50%)',
@@ -127,19 +122,13 @@ function setAgentMode(agent) {
 
 function update(state) {
   el.title.textContent = String(state.taskName || state.pageTitle || '');
-  pausedMode = !!state.paused;
-  // 暂停期间遮罩让路（页面归用户看/操作），接管按钮隐藏（无需接管）；恢复后按 ownership 还原
-  setAgentMode(!pausedMode && state.ownership !== 'user');
-  el.takeBtn.style.setProperty('display', pausedMode ? 'none' : '', 'important');
-  el.stopBtn.textContent = pausedMode ? '继续任务' : '停止任务';
-  el.status.textContent = pausedMode ? STATUS.paused : STATUS[state.ownership !== 'user' ? 'agent' : 'user'];
+  setAgentMode(state.ownership !== 'user');
   applyBusy();
 }
 // busy 握手（审查 C1）：main 在派发合成 click/wheel 前置 true、完事置 false——
 // 遮罩临时 pointer-events:none 让路，否则 agent 的点击打在遮罩上且 ops 假成功
 let busy = false;
 let agentMode = true; // 接管/归还按钮的 action 随当前模式（审查修复：原先写死 takeOver，点「归还 agent」无效）；模块级——setAgentMode 要写它
-let pausedMode = false; // 任务暂停中：停止按钮变「继续任务」、遮罩让路、接管按钮隐藏（update 写）
 function applyBusy() {
   if (el.mask) el.mask.style.setProperty('pointer-events', busy ? 'none' : 'auto', 'important');
 }

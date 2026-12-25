@@ -8,7 +8,6 @@
 const E_USER_OP = '用户正在操作';
 const E_FINISHED = '任务已结束';
 const E_CLOSED = '任务已关闭';
-const E_PAUSED = '任务已暂停'; // 定格文案：agent 脚本据此区分"暂停（可续）"与"结束（不可续）"
 
 function createQlControl() {
   const tasks = new Map();   // taskId -> task
@@ -106,7 +105,6 @@ function createQlControl() {
     const t = findTask(e.taskId);
     if (!t || t.state === 'closed') return { ok: false, error: E_CLOSED };
     if (t.state === 'finished') return { ok: false, error: E_FINISHED };
-    if (t.state === 'paused') return { ok: false, error: E_PAUSED }; // 暂停=可续：脚本等待后重试即可
     if (t.state === 'user_control') return { ok: false, error: E_USER_OP }; // 用户接管是任务级（审查 I5）
     if (e.page.ownership === 'user') return { ok: false, error: E_USER_OP };
     return { ok: true, page: e.page, task: t };
@@ -123,29 +121,10 @@ function createQlControl() {
     return { flip: true };
   }
 
-  // 停止任务（用户验收迭代：停止=可续暂停，不再终结）：ready/user_control → paused。
-  // 页面/view 全保留；agent 命令被 agentGate 拒（E_PAUSED）；底条按钮变「继续任务」。
-  function pauseTask(taskId) {
-    const t = findTask(taskId);
-    if (!t) return { ok: false, error: '任务不存在' };
-    if (t.state !== 'ready' && t.state !== 'user_control') return { ok: false, error: '只有准备中或用户操作中的任务可暂停' };
-    t.state = 'paused';
-    return { ok: true };
-  }
-  // 继续任务：paused → ready。页面归属不动（暂停期间用户改过的页保持原 ownership）。
-  function resumeTask(taskId) {
-    const t = findTask(taskId);
-    if (!t) return { ok: false, error: '任务不存在' };
-    if (t.state !== 'paused') return { ok: false, error: '任务未处于暂停' };
-    t.state = 'ready';
-    return { ok: true };
-  }
-
   function takeOver(tabId) {
     const e = entryOf(tabId);
     if (!e) return { ok: false, error: E_CLOSED };
     const t = findTask(e.taskId);
-    if (t && t.state === 'paused') return { ok: false, error: '任务已暂停，页面可直接操作' }; // 暂停期间页面本就归用户，不翻状态
     if (!t || t.state === 'closed' || t.state === 'finished') return { ok: false, error: E_CLOSED };
     e.page.ownership = 'user';
     t.state = 'user_control';
@@ -228,7 +207,7 @@ function createQlControl() {
   function listTasks() {
     return [...tasks.values()].map(t => ({ id: t.id, name: t.name, termId: t.termId, state: t.state }));
   }
-  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, handoverUserPage, unhandoverPage, inheritPage, agentGate, agentTouch, takeOver, handBack, pauseTask, resumeTask, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
+  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, handoverUserPage, unhandoverPage, inheritPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
 }
 
 module.exports = { createQlControl };
