@@ -1381,7 +1381,7 @@ const QL_EXTRACT_JS = `(function(){
   while ((n = w.nextNode())) {
     var p = n.parentElement;
     if (!p || SKIP[p.tagName]) continue;
-    if (p.closest && p.closest('.notranslate,[translate="no"],#ql-bridge-bar,#ql-bridge-confirm,#ql-bridge-toast')) continue;
+    if (p.closest && p.closest('.notranslate,[translate="no"],#ql-bridge-bar,#ql-bridge-toast')) continue;
     var t = (n.nodeValue || '').trim();
     if (!t) continue;
     if (t.length < 2 && !/[A-Za-z]/.test(t)) continue;

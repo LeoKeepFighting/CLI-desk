@@ -45,90 +45,68 @@ function build() {
     'border-image': `linear-gradient(160deg, ${BRAND}cc, ${BRAND}33 55%, ${BRAND}aa) 1`,
     'box-shadow': `inset 0 0 24px ${BRAND}1f, inset 0 0 64px ${BRAND}0f`,
   }));
-  // 底部条：页面底部居中浮动深色 pill；与遮罩同 z、DOM 靠后 → 绘制在上、两模式始终可点
+  // 底部条（用户验收 2026-12-25 第二轮）：单 pill 原位变形、尺寸恒定——
+  // 正常层 [状态][接管][停止任务] ⇄ 确认层 [确认停止任务?][停止][取消]；
+  // 条宽 = 两层内容宽取大（fit()），morph 期间不重测 → 大小不变；内容右往左/左往右滑换。
   el.bar = mk('ql-bridge-bar', st({
     position: 'fixed', left: '50%', bottom: '14px', transform: 'translateX(-50%)',
-    'z-index': Z, display: 'flex', 'align-items': 'center', gap: '10px',
-    background: 'rgba(24,24,27,0.92)', color: '#ffffff', padding: '7px 12px',
+    'z-index': Z, height: '42px', overflow: 'hidden',
+    background: 'rgba(24,24,27,0.92)', color: '#ffffff',
     'border-radius': '999px', 'box-shadow': '0 4px 16px rgba(0,0,0,0.35)',
-    font: '12px/1.4 system-ui, sans-serif', 'max-width': '90vw',
+    font: '12px/1.4 system-ui, sans-serif',
   }));
-  el.col = document.createElement('div');
-  el.col.setAttribute('style', st({ display: 'flex', 'flex-direction': 'column', 'min-width': '0' }));
-  el.title = document.createElement('div');
-  el.title.setAttribute('style', st({ 'font-weight': '600', 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis', 'max-width': '40vw' }));
-  el.status = document.createElement('div');
-  el.status.setAttribute('style', st({ opacity: '0.75', 'font-size': '11px', 'white-space': 'nowrap' }));
-  el.col.appendChild(el.title);
-  el.col.appendChild(el.status);
-  el.bar.appendChild(el.col);
-  const mkBtn = (label, action, extra) => {
+  const LAYER = st({
+    position: 'absolute', top: '0', left: '0', height: '100%',
+    display: 'flex', 'align-items': 'center', gap: '10px',
+    padding: '0 12px 0 14px', 'white-space': 'nowrap',
+    transition: 'transform .26s cubic-bezier(.2,.7,.2,1), opacity .22s ease',
+  });
+  // 按钮在隔离世界创建，直接走 ipcRenderer（控制面不暴露给页面主世界，审查 I7）
+  const mkBtn = (label, extra) => {
     const b = document.createElement('button');
     b.textContent = label;
     b.setAttribute('style', st(Object.assign({
       background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none',
       'border-radius': '999px', padding: '5px 12px', cursor: 'pointer',
-      font: '12px system-ui, sans-serif', 'white-space': 'nowrap',
-    }, extra || {})));
-    // 按钮在隔离世界创建，直接走 ipcRenderer（控制面不暴露给页面主世界，审查 I7）
-    if (action) b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action }); });
-    el.bar.appendChild(b);
-    return b;
-  };
-  el.takeBtn = mkBtn('接管', null, { background: BRAND });
-  el.takeBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action: agentMode ? 'takeOver' : 'handBack' }); });
-  // 停止任务=彻底取消（不可逆）：先弹自绘小确认条二次确认（用户验收：原生 dialog 尺寸不可控；
-  // 且 showMessageBoxSync 返回数字而非 {response}，主进程解构 bug 曾导致确认无效）
-  el.stopBtn = mkBtn('停止任务', null, {});
-  el.stopBtn.addEventListener('click', e => {
-    e.preventDefault(); e.stopPropagation();
-    if (el.confirmTxt) el.confirmTxt.textContent = `停止任务「${el.title.textContent}」？agent 页将彻底关闭，挂接页交还给你。`;
-    el.confirm.style.setProperty('display', 'flex', 'important');
-    // 用户验收 2026-12-25：确认条从右往左滑入。外层 transform 带 !important 会压过动画，
-    // 故动画挂内层；重置内联 animation + 强制 reflow → 每次出现都重放。
-    const inner = el.confirmInner;
-    inner.style.animation = 'none';
-    void inner.offsetWidth;
-    inner.style.animation = 'ql-bridge-slide-in .24s cubic-bezier(.2,.7,.2,1)';
-  });
-  el.animStyle = document.createElement('style');
-  el.animStyle.textContent = '@keyframes ql-bridge-slide-in { from { transform: translateX(55vw); opacity: 0; } to { transform: translateX(0); opacity: 1; } }';
-  document.documentElement.appendChild(el.animStyle);
-  el.confirm = mk('ql-bridge-confirm', st({
-    position: 'fixed', left: '50%', bottom: '62px', transform: 'translateX(-50%)',
-    'z-index': Z, display: 'none',
-    background: 'rgba(24,24,27,0.96)', color: '#fff', padding: '8px 12px',
-    'border-radius': '10px', 'box-shadow': '0 4px 16px rgba(0,0,0,0.4)',
-    font: '12px/1.5 system-ui, sans-serif', 'max-width': '86vw',
-  }));
-  el.confirmInner = document.createElement('div');
-  el.confirmInner.id = 'ql-bridge-confirm-inner';
-  el.confirmInner.setAttribute('style', st({ display: 'flex', 'align-items': 'center', gap: '8px', 'min-width': '0' }));
-  el.confirm.appendChild(el.confirmInner);
-  el.confirmTxt = document.createElement('span');
-  el.confirmTxt.setAttribute('style', st({ opacity: '0.9' }));
-  const cBtn = (label, action, extra) => {
-    const b = document.createElement('button');
-    b.textContent = label;
-    b.setAttribute('data-qlc', action);
-    b.setAttribute('style', st(Object.assign({
-      background: 'rgba(255,255,255,0.12)', color: '#fff', border: 'none',
-      'border-radius': '999px', padding: '4px 10px', cursor: 'pointer',
       font: '12px system-ui, sans-serif', 'white-space': 'nowrap', flex: 'none',
     }, extra || {})));
-    b.addEventListener('click', ev => {
-      ev.preventDefault(); ev.stopPropagation();
-      el.confirm.style.setProperty('display', 'none', 'important');
-      if (action === 'ok') ipcRenderer.send('ql-ctl-action', { action: 'stopTask' });
-    });
-    el.confirmInner.appendChild(b);
     return b;
   };
-  el.confirmInner.appendChild(el.confirmTxt);
-  // 用户验收 2026-12-25：确认(停止)在左、取消在右——底条「停止任务」位于右侧，
-  // 连点第二下即使误触确认条，落到的也是安全的取消而非红色停止。
-  cBtn('停止', 'ok', { background: '#e5484d' }); // 危险色：不可逆操作
-  cBtn('取消', 'cancel');
+  // 正常层：左边只显示 agent 控制状态（用户验收：不显示标签名称）
+  el.layerNormal = document.createElement('div');
+  el.layerNormal.setAttribute('style', LAYER);
+  el.status = document.createElement('div');
+  el.status.setAttribute('style', st({ opacity: '0.75', 'font-size': '11px', 'white-space': 'nowrap' }));
+  el.layerNormal.appendChild(el.status);
+  el.takeBtn = mkBtn('接管', { background: BRAND });
+  el.takeBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action: agentMode ? 'takeOver' : 'handBack' }); });
+  // 停止任务=彻底取消（不可逆）：原位变形到确认层二次确认（用户验收：原生 dialog 尺寸不可控；
+  // 且 showMessageBoxSync 返回数字而非 {response}，主进程解构 bug 曾导致确认无效）
+  el.stopBtn = mkBtn('停止任务', {});
+  el.stopBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); setConfirming(true); });
+  el.layerNormal.appendChild(el.takeBtn);
+  el.layerNormal.appendChild(el.stopBtn);
+  el.bar.appendChild(el.layerNormal);
+  // 确认层：只问是否确认停止（用户验收）；初始右滑出 + 透明。
+  // 停止在左、取消在右——「停止任务」按钮在右侧，连点第二下落到安全的取消。
+  el.layerConfirm = document.createElement('div');
+  el.layerConfirm.setAttribute('style', LAYER + ';' + st({ transform: 'translateX(105%)', opacity: '0', 'pointer-events': 'none' }));
+  el.confirmTxt = document.createElement('span');
+  el.confirmTxt.textContent = '确认停止任务?';
+  el.confirmTxt.setAttribute('style', st({ opacity: '0.92', 'margin-right': 'auto' }));
+  el.okBtn = mkBtn('停止', { background: '#e5484d' }); // 危险色：不可逆操作
+  el.cancelBtn = mkBtn('取消', {});
+  el.cancelBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); setConfirming(false); });
+  el.okBtn.addEventListener('click', e => {
+    e.preventDefault(); e.stopPropagation();
+    setConfirming(false); // 停止成功则 main 推 show=false 拆除整条；失败（任务已不在）滑回正常层
+    ipcRenderer.send('ql-ctl-action', { action: 'stopTask' });
+  });
+  el.layerConfirm.appendChild(el.confirmTxt);
+  el.layerConfirm.appendChild(el.okBtn);
+  el.layerConfirm.appendChild(el.cancelBtn);
+  el.bar.appendChild(el.layerConfirm);
+  requestAnimationFrame(fit); // 条宽 = 内容宽（首次布局）
   // 一次性轻提示（首次被拦点击弹，2.5s 自隐，每文档一次）
   el.toast = mk('ql-bridge-toast', st({
     position: 'fixed', left: '50%', bottom: '64px', transform: 'translateX(-50%)',
@@ -151,6 +129,36 @@ function onMaskPointerDown(e) {
 function onMaskWheel(e) { e.preventDefault(); e.stopPropagation(); }
 function onDocKey(e) { e.preventDefault(); e.stopPropagation(); }
 
+// 原位变形状态（用户验收 2026-12-25 第二轮）：确认层滑入时条宽恒定不重测
+let confirming = false;
+function fit() {
+  if (confirming || !el.bar || !el.layerNormal || !el.layerConfirm) return;
+  // 条宽 = 两层内容宽取大：正常态贴合内容；若某字体下确认层更宽，条也容得下（不裁按钮）
+  const w = Math.max(el.layerNormal.offsetWidth, el.layerConfirm.offsetWidth);
+  if (w > 0) el.bar.style.setProperty('width', w + 'px', 'important');
+}
+function setConfirming(on) {
+  if (!el.layerNormal || !el.layerConfirm) return;
+  confirming = on;
+  const n = el.layerNormal.style, c = el.layerConfirm.style;
+  if (on) {
+    n.setProperty('transform', 'translateX(-70%)', 'important');
+    n.setProperty('opacity', '0', 'important');
+    n.setProperty('pointer-events', 'none', 'important');
+    c.setProperty('transform', 'translateX(0)', 'important');
+    c.setProperty('opacity', '1', 'important');
+    c.setProperty('pointer-events', 'auto', 'important');
+  } else {
+    n.setProperty('transform', 'none', 'important');
+    n.setProperty('opacity', '1', 'important');
+    n.setProperty('pointer-events', 'auto', 'important');
+    c.setProperty('transform', 'translateX(105%)', 'important');
+    c.setProperty('opacity', '0', 'important');
+    c.setProperty('pointer-events', 'none', 'important');
+    fit(); // 滑回后按当前模式重测条宽（确认期间模式可能切换过）
+  }
+}
+
 function setAgentMode(agent) {
   if (!el.mask) return;
   agentMode = agent;
@@ -169,10 +177,10 @@ function setAgentMode(agent) {
   }
   el.status.textContent = STATUS[agent ? 'agent' : 'user'];
   el.takeBtn.textContent = agent ? '接管' : '归还 agent';
+  fit(); // 模式切换文字宽度变化 → 重测条宽（确认期间不重测，保证 morph 大小恒定）
 }
 
 function update(state) {
-  el.title.textContent = String(state.taskName || state.pageTitle || '');
   setAgentMode(state.ownership !== 'user');
   applyBusy();
 }
@@ -187,13 +195,14 @@ ipcRenderer.on('ql-bridge-busy', (_e, on) => { busy = !!on; applyBusy(); });
 
 function teardown() {
   if (keyBlocker) { document.removeEventListener('keydown', keyBlocker, true); keyBlocker = null; }
-  for (const k of ['mask', 'glow', 'bar', 'toast', 'confirm', 'animStyle']) {
+  for (const k of ['mask', 'glow', 'bar', 'toast']) {
     const n = el[k];
     if (n && n.parentNode) n.parentNode.removeChild(n);
   }
   for (const k of Object.keys(el)) delete el[k];
   injected = false;
   toastOnce = false;
+  confirming = false; // 确认层随 bar 一起拆除；复位标志防止下次 build 时 fit 被跳过
 }
 
 function whenReady(fn) {
