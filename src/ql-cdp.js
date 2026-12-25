@@ -6,7 +6,7 @@ function createQlCdp({ getWebContents }) {
 
   function wcOf(tabId) {
     const wc = getWebContents(tabId);
-    if (!wc || (wc.isDestroyed && wc.isDestroyed())) throw new Error('view 不存在或已销毁');
+    if (!wc || (wc.isDestroyed && wc.isDestroyed())) throw new Error('view 不存在或已崩溃');
     return wc;
   }
 

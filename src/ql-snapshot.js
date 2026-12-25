@@ -204,7 +204,7 @@ function createQlSnapshot({ getWebContents, cdp }) {
 
   async function snapshot(tabId, opts = {}) {
     const wc = getWebContents(tabId);
-    if (!wc || (wc.isDestroyed && wc.isDestroyed())) throw new Error('view 不存在或已销毁');
+    if (!wc || (wc.isDestroyed && wc.isDestroyed())) throw new Error('view 不存在或已崩溃');
     cdp.attach(tabId);
     if (!domEnabled.has(tabId)) {
       try { await cdp.send(tabId, 'DOM.enable'); domEnabled.add(tabId); } catch { /* 部分环境免 enable */ }

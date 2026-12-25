@@ -998,8 +998,29 @@ function ensureQlAnimDriver() {
   return qlAnimDriver;
 }
 function ensureQlViews() {
-  if (!qlViews && win) qlViews = createQlViews({ win, emit: ev => { try { win.webContents.send('ql:event', ev); } catch { } } });
+  if (!qlViews && win) qlViews = createQlViews({ win, emit: ev => {
+    try { win.webContents.send('ql:event', ev); } catch { }
+    // 计划② Task 4：导航即作废 refMap（旧 ref 不得误操作，Review Focus 4）；渲染进程gone 作废+分离 debugger
+    if (qlSnap && ev.type === 'view-nav') qlSnap.invalidate(ev.tabId);
+    if (qlSnap && ev.type === 'view-gone') { qlSnap.invalidate(ev.tabId); if (qlCdp) qlCdp.detach(ev.tabId); }
+  } });
   return qlViews;
+}
+
+// ---------- 接管桥 CDP 栈（计划② Task 4；命令面 Task 6 消费 qlSnap/qlOps）----------
+const { createQlCdp } = require('./ql-cdp');
+const { createQlSnapshot } = require('./ql-snapshot');
+const { createQlOps } = require('./ql-ops');
+let qlCdp = null;
+let qlSnap = null;
+let qlOps = null;
+function ensureQlOpsStack() {
+  if (qlCdp) return qlCdp;
+  const getWc = tabId => { const v = qlViews && qlViews._views.get(tabId); return v ? v.webContents : null; };
+  qlCdp = createQlCdp({ getWebContents: getWc });
+  qlSnap = createQlSnapshot({ getWebContents: getWc, cdp: qlCdp });
+  qlOps = createQlOps({ cdp: qlCdp, getRefs: tabId => qlSnap.refMap(tabId), invalidateRefs: tabId => qlSnap.invalidate(tabId) });
+  return qlCdp;
 }
 
 // ---------- 速览接管桥（命名管道服务器，计划②）----------
@@ -1029,7 +1050,7 @@ ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => {
 });
 ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); });
 ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if (q) q.nav(tabId, n); });
-ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); if (q) q.close(tabId); });
+ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); if (q) q.close(tabId); if (qlCdp) qlCdp.detach(tabId); });
 // 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程按帧插值（open 220ms / close 300ms），
 // 与 CSS panel-in/panel-out 同一条 cubic-bezier（ql-geometry.easeSwift）；新请求即取消旧插值。
 ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
@@ -1229,6 +1250,7 @@ app.whenReady().then(() => {
   createTray();
   startWatch();
   ensureQlBridge(); // 接管桥管道服务器（计划②；不依赖 win，ready 即起）
+  ensureQlOpsStack(); // 接管桥 CDP 栈（计划② Task 4；getWc 惰性取 qlViews，不依赖 win）
   pruneStatuslineCache();
   watchUsage();
   setInterval(() => send('usage:update', readUsage()), 60000);
