@@ -1190,32 +1190,6 @@ ipcMain.handle('ql:tab-unhandover', (_e, { tabId }) => {
   if (r.ok) pushQlCtlState(tabId); // show:false → 遮罩/底条拆除 + 标签回普通样式
   return r;
 });
-
-// 面板开/合 → 主窗向右扩/缩（用户验收：打开速览窗不挤压终端）。
-// 打开：向右扩一个面板宽，钳制到所在显示器工作区右缘（放不下扩到最远）；记住实际扩量 panelGrow。
-// 收起：按 panelGrow 同量缩回（不按面板宽——窗口贴屏幕右缘时面板宽≠实际扩量，按宽缩会缩过头）；不低于最小窗宽 860。
-// 最大化时跳过（已全宽）；面板拖宽/「加宽还原」不追窗口变化（只在开/合两个转换点调整）。
-let panelGrow = 0;
-ipcMain.on('panel:window-hint', (_e, { open, width }) => {
-  if (!win || win.isDestroyed()) return;
-  if (open) {
-    if (win.isMaximized()) return;
-    const W = Math.round(Number(width) || 0);
-    if (!W) return;
-    const bd = win.getBounds();
-    const wa = screen.getDisplayMatching(bd).workArea;
-    const grow = Math.min(W, wa.x + wa.width - bd.x - bd.width); // 实际能扩的量（屏幕右缘钳制）
-    if (grow <= 0) return;
-    win.setBounds({ x: bd.x, y: bd.y, width: bd.width + grow, height: bd.height });
-    panelGrow = grow;
-  } else {
-    if (panelGrow > 0 && !win.isMaximized()) {
-      const bd = win.getBounds();
-      win.setBounds({ x: bd.x, y: bd.y, width: Math.max(bd.width - panelGrow, 860), height: bd.height });
-    }
-    panelGrow = 0;
-  }
-});
 // 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程按帧插值（open 220ms / close 300ms），
 // 与 CSS panel-in/panel-out 同一条 cubic-bezier（ql-geometry.easeSwift）；新请求即取消旧插值。
 ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
