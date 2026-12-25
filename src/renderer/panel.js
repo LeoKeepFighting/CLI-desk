@@ -53,11 +53,12 @@ function openPanel(kind, hooks = {}) {
   if (!panel.open) {
     panel.open = true;
     panel.max = false;
-    applyPanelWidth(savedPanelWidth());
+    const applied = applyPanelWidth(savedPanelWidth());
     el.classList.remove('hidden');
     el.classList.remove('panel-out'); // 关闭动画途中重开：取消 panel-out
     $('#panel-resizer').classList.remove('hidden');
     $('#workspace').classList.add('panel-open');
+    if (api.panelWindowHint) api.panelWindowHint(true, applied); // 主窗向右扩一个面板宽，终端不被挤压（用户验收）
   }
   return {
     name: el.querySelector('.pv-name'),
@@ -71,6 +72,7 @@ function openPanel(kind, hooks = {}) {
 
 function closePanel() {
   if (!panel.open) return;
+  const closeW = Math.round($('#side-panel').getBoundingClientRect().width); // 收起时实际宽（用户可能拖宽过），主窗按同量缩回
   // 有活动 view 标签：面板与网页一起滑出（CSS panel-out + 主进程按帧插值 bounds），动画结束才真正收起
   const anim = panel.onCloseAnim ? panel.onCloseAnim() : null;
   if (!anim && panel.hooks.onClose) panel.hooks.onClose();
@@ -84,6 +86,7 @@ function closePanel() {
     el.innerHTML = '';
     $('#panel-resizer').classList.add('hidden');
     $('#workspace').classList.remove('panel-open');
+    if (api.panelWindowHint) api.panelWindowHint(false, closeW); // 主窗缩回（finish 只在真正收起时走到：动画途中重开不会缩）
     if (panel.onClosed) panel.onClosed();
     tabs.get(activeId)?.term.focus();
   };

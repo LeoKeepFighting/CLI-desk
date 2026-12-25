@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('api', {
   qlTabHandover: opts => ipcRenderer.invoke('ql:tab-handover', opts),
   qlTabUnhandover: opts => ipcRenderer.invoke('ql:tab-unhandover', opts),
   qlViewAnim: opts => ipcRenderer.send('ql:view-anim', opts),
+  panelWindowHint: (open, width) => ipcRenderer.send('panel:window-hint', { open, width }), // 面板开/合 → 主窗右扩/缩回（终端不被挤压）
   onQlEvent: cb => ipcRenderer.on('ql:event', (_e, ev) => cb(ev)),
   qlDiag: msg => ipcRenderer.send('ql:diag', msg),
   onQlOpenUrl: cb => ipcRenderer.on('ql:openUrl', (_e, url) => cb(url)),
