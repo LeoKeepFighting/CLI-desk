@@ -226,12 +226,16 @@
 
     // WS 客户端：退避 1s/2s/4s/8s 封顶；每次 open 先 clear（回放会重发全量历史，防重复）
     let backoff = 1000;
+    let opened = false; // 本次尝试是否成功打开过
+    let refused = 0;    // 连续"从未打开"的次数（升级即拒：会话多半已不在，评审 Important #4 场景 b）
     wsIntent = true;
     function tryOpen() {
       if (!wsIntent) return;
+      opened = false;
       const w = new WebSocket(`ws://${location.host}/ws?termId=${encodeURIComponent(termId)}&k=${encodeURIComponent(getToken())}`);
       ws = w;
       w.onopen = () => {
+        opened = true; refused = 0;
         decoder = new TextDecoder();
         if (term) try { term.clear(); } catch (e) { } // 浏览器保证 open 先于 message，此处 clear 安全
       };
@@ -243,6 +247,7 @@
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
         if (m.t === 'ready') { backoff = 1000; setBadge('已连接', 'ok'); }
         else if (m.t === 'exit') {
+          wsIntent = false; // 终态：会话结束后服务端随即 close(1000)，不再重连（评审 Important #4 场景 a）
           setBadge('已结束', 'end');
           input.disabled = true; sendBtn.disabled = true;
           input.placeholder = '会话已结束';
@@ -254,6 +259,15 @@
       const onDown = () => {
         if (!wsIntent) return;
         if (ws === w) ws = null;
+        if (!opened) {
+          refused++;
+          if (refused >= 3) { // 连续 3 次都连都没连上：会话多半已不存在，别永久轮询死会话
+            setBadge('连不上，会话可能已结束', 'end');
+            input.disabled = true; sendBtn.disabled = true;
+            input.placeholder = '会话不可用';
+            return;
+          }
+        }
         setBadge('重连中…', 'warn');
         const wait = backoff;
         backoff = Math.min(backoff * 2, 8000);

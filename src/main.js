@@ -268,9 +268,11 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
     env: { ...childEnv(), CLI_DESK_TERM_ID: termId },
     useConpty: true,
   });
-  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0, cwd: dir, ring: createRing() };
+  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0, cwd: dir, ring: createRing(), wq: createSerial() };
   terms.set(termId, t);
-  if (warn) send('pty:data', termId, warn);
+  // cwd 回退警告也要进 ring/广播：手机建会话撞上过期路径时，手机侧能看到"已回退主目录"，
+  // 否则手机只看到 Claude 在 home 里跑、毫无线索（评审 Important #1）
+  if (warn) { send('pty:data', termId, warn); t.ring.append(warn); remoteServer && remoteServer.broadcast(termId, warn); }
   // resume 首字节遥测（issue 02"手动 resume 空白"的二分位）：日志里缺 firstData 行
   // = PTY 始终没吐数据（claude 侧）；有 firstData 仍空白 = 转发/渲染侧丢数据。
   const t0Spawn = Date.now();
@@ -400,10 +402,12 @@ const { createRing } = require('./remote-ring');
 const { createRemoteServer } = require('./remote-server');
 const { qrSvg } = require('./remote-qr');
 const { lastSnippet, pickLanIp, allocTermId, pairUrl } = require('./remote-util');
+const { createSerial } = require('./remote-serial');
 let remoteServer = null;
 let remoteStarting = null;   // start() promise，pair-info 等待用
 let remoteUrl = null;        // start 成功后的 url（http://host:port/）
 let remoteHost = null;       // 绑定的局域网 IP
+let remoteGen = 0;           // 世代号：teardown 时 +1，让启动中的 srv 在 .then 里发现世代不符自行停止（评审 Important #3）
 function remoteLog(m) { console.log('[remote] ' + m); }
 function buildRemoteCtx() {
   return {
@@ -427,9 +431,12 @@ function buildRemoteCtx() {
     writeInput: (termId, data) => {
       const t = terms.get(termId);
       if (!t) return;
-      // 两步写入红线：msg 与 \r 分 chunk，隔 400ms（scheduleAutoContinue 的在案教训）
-      try { t.proc.write(data); } catch (e) { remoteLog('write err: ' + e.message); return; }
-      setTimeout(() => { try { t.proc.write('\r'); } catch (e) { remoteLog('CR err: ' + e.message); } }, 400);
+      // 两步写入红线：msg 与 \r 分 chunk，隔 400ms；经 per-session 串行队列，
+      // 连发两条不交错合并（评审 Important #2）。scheduleAutoContinue 自身写入不经此队列（红线，不动）。
+      t.wq(() => new Promise(resolve => {
+        try { t.proc.write(data); } catch (e) { remoteLog('write err: ' + e.message); return resolve(); }
+        setTimeout(() => { try { t.proc.write('\r'); } catch (e) { remoteLog('CR err: ' + e.message); } resolve(); }, 400);
+      }));
     },
     hasSession: termId => terms.has(termId),
   };
@@ -443,8 +450,11 @@ function injectWhenReady(t, msg) {
   const fire = how => {
     if (fired) return; fired = true;
     remoteLog('inject fire(' + how + ') pid=' + (t.proc && t.proc.pid));
-    try { t.proc.write(msg); } catch (e) { remoteLog('write err: ' + e.message); return; }
-    setTimeout(() => { try { t.proc.write('\r'); } catch (e) { remoteLog('CR err: ' + e.message); } }, 400);
+    // 与 writeInput 共用串行队列：prompt 注入与用户追加输入不交错合并（评审 Important #2 次生场景）
+    t.wq(() => new Promise(resolve => {
+      try { t.proc.write(msg); } catch (e) { remoteLog('write err: ' + e.message); return resolve(); }
+      setTimeout(() => { try { t.proc.write('\r'); } catch (e) { remoteLog('CR err: ' + e.message); } resolve(); }, 400);
+    }));
   };
   if ((t.recent || '').includes(INJECT_SENTINEL)) { fire('sentinel-early'); return; }
   let tail = '';
@@ -466,12 +476,21 @@ function ensureRemote() {
     getToken: () => config.remoteToken,
     ctx: buildRemoteCtx(), log: remoteLog,
   });
+  const gen = remoteGen;
   remoteStarting = srv.start()
-    .then(url => { remoteServer = srv; remoteUrl = url; remoteHost = ip; remoteStarting = null; remoteLog('listening ' + url); return url; })
-    .catch(e => { remoteStarting = null; remoteLog('启动失败(端口占用?): ' + ((e && e.message) || e)); return null; });
+    .then(url => {
+      if (gen !== remoteGen || !config.remoteEnabled) { // 启动窗口内被关：自行停止，别留僵尸监听（评审 Important #3）
+        remoteLog('启动完成但已被关闭，自行停止');
+        srv.stop().catch(() => { });
+        return null;
+      }
+      remoteServer = srv; remoteUrl = url; remoteHost = ip; remoteStarting = null; remoteLog('listening ' + url); return url;
+    })
+    .catch(e => { if (gen === remoteGen) remoteStarting = null; remoteLog('启动失败(端口占用?): ' + ((e && e.message) || e)); return null; });
   return remoteStarting;
 }
 function teardownRemote() {
+  remoteGen++; // 启动中的 srv 会在 .then 里发现世代不符并自行 stop（评审 Important #3）
   const srv = remoteServer;
   remoteServer = null; remoteStarting = null; remoteUrl = null; remoteHost = null;
   if (srv) srv.stop().catch(() => { });
