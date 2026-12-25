@@ -5,7 +5,7 @@
 // 速览窗：右侧面板顶部的一排标签，网页和文件都在这里看。
 //  - 网页：用户标签 = 主进程 WebContentsView 内嵌渲染；agent 标签 = ego 窗口 attach（本期保留，计划③拆除）
 //  - 文件：图片 / Markdown / 代码 / PDF，用现有的预览渲染
-// 收起速览窗不会关掉标签；× 关普通标签、收起任务页（进后台角标）；标签右键菜单：「关闭」=真销毁、「交给 agent」=挂到存活任务。
+// 收起速览窗不会关掉标签；× 关普通标签、收起任务页（进后台角标）；右键菜单按标签身份判定：用户网页=交给 agent，挂接页=取消接管/彻底关闭，agent 页=彻底关闭。
 // ==========================================================================
 
 const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false, ctxOpen: false };
@@ -441,18 +441,34 @@ document.querySelector('#side-panel').addEventListener('auxclick', e => {
   if (t && e.button === 1) { const it = ql.items.find(i => i.id === t.dataset.ql); if (it) qlCloseItem(it); }
 });
 
-// ---------------- 标签右键菜单（用户验收③）：「关闭」=真销毁 / 「交给 agent」=挂到存活任务 ----------------
-// 与 × 的语义区分：× 对任务页是收起（进后台角标、任务不死）；右键「关闭」是真销毁
-// （网页进程销毁 / 原生窗口 WM_CLOSE，任务中的页会移出任务）。「交给 agent」仅未挂接的用户网页页。
+// ---------------- 标签右键菜单（用户验收①②③） ----------------
+// 菜单项按标签身份判定（避免与 × 重复）：
+//  - 用户打开的网页（未挂接）：[交给 agent]（× 已负责关闭）
+//  - 挂接页（origin=user，交给过 agent 的用户页）：[取消接管][彻底关闭]（取消接管 = 脱离任务交还普通标签，任务其余页不受影响）
+//  - agent 页（任务页，origin=agent）/原生 agent 窗口：[彻底关闭]（× 只是收起；真销毁走菜单）
+//  - 其余标签（用户原生窗口/文件/起始页）：无菜单（× 已负责关闭）
+const QL_CTX = {
+  handover: { label: '交给 agent', icon: 'bot', title: '把这页交给 agent 操作（无存活任务时自动建任务）' },
+  unhandover: { label: '取消接管', icon: 'globe', title: '把这页从任务中脱离，恢复为你自己打开的普通标签；任务其余页不受影响' },
+  destroy: { label: '彻底关闭', icon: 'x', danger: true, title: '真销毁：直接关掉网页进程/窗口；任务中的页会被移出任务' },
+};
+function qlCtxItemsFor(it) {
+  if (isWebTab(it)) {
+    if (!it.inTask) return ['handover'];
+    return it.origin === 'user' ? ['unhandover', 'destroy'] : ['destroy'];
+  }
+  if (isNative(it) && it.agent) return ['destroy'];
+  return [];
+}
 let qlCtxItem = null;
-function qlCtxMenuShow(it, x, y) {
+function qlCtxMenuShow(it, acts, x, y) {
   qlCtxItem = it;
   let m = document.querySelector('#ql-ctx-menu');
   if (!m) { m = document.createElement('div'); m.id = 'ql-ctx-menu'; document.body.appendChild(m); }
-  const handover = isWebTab(it) && !it.inTask;
-  m.innerHTML =
-    (handover ? `<div class="ql-ctx-item" data-qlctx="handover">${icon('bot', 14)}<span>交给 agent</span></div>` : '') +
-    `<div class="ql-ctx-item danger" data-qlctx="destroy" title="真销毁：直接关掉网页进程/窗口${it.inTask ? '，任务中的页会移出任务' : ''}">${icon('x', 14)}<span>关闭</span></div>`;
+  m.innerHTML = acts.map(a => {
+    const d = QL_CTX[a];
+    return `<div class="ql-ctx-item${d.danger ? ' danger' : ''}" data-qlctx="${a}" title="${d.title}">${icon(d.icon, 14)}<span>${d.label}</span></div>`; // title 全是 QL_CTX 静态常量，无转义需求
+  }).join('');
   m.style.display = 'block';
   const r = m.getBoundingClientRect(); // 先显示再量尺寸，防溢出视口右/下缘
   m.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
@@ -462,7 +478,9 @@ function qlCtxMenuShow(it, x, y) {
       e.stopPropagation();
       const act = el.dataset.qlctx; const it0 = qlCtxItem;
       qlCtxMenuHide();
-      if (act === 'handover') qlCtxHandover(it0); else qlCtxDestroy(it0);
+      if (act === 'handover') qlCtxHandover(it0);
+      else if (act === 'unhandover') qlCtxUnhandover(it0);
+      else qlCtxDestroy(it0);
     };
   });
   ql.ctxOpen = true; qlBgCover(); // 网页 view 是原生 child window 永远盖 DOM：开菜单期间先藏活动覆盖窗（同后台浮层）
@@ -478,6 +496,12 @@ async function qlCtxHandover(it) {
   if (!r || r.ok !== true) toast((r && r.error) || '交给 agent 失败');
   // 成功：main 推 ctl-state（taskName+show:true）→ 本标签置 inTask+agent 样式，页面遮罩/底条随之出现
 }
+async function qlCtxUnhandover(it) {
+  if (!it) return;
+  const r = await api.qlTabUnhandover({ tabId: it.id });
+  if (!r || r.ok !== true) toast((r && r.error) || '取消接管失败');
+  // 成功：ctl-state show:false → 标签回普通样式，页面遮罩/底条拆除
+}
 function qlCtxDestroy(it) {
   if (!it) return;
   // 在后台列表里的一并移除（真销毁，不留幽灵条目）
@@ -489,9 +513,11 @@ function qlCtxDestroy(it) {
 document.addEventListener('contextmenu', e => {
   const t = e.target.closest('#side-panel [data-ql]');
   if (!t) { qlCtxMenuHide(); return; } // 右键别处：收菜单、不拦默认行为
-  e.preventDefault();
   const it = ql.items.find(i => String(i.id) === t.dataset.ql);
-  if (it) qlCtxMenuShow(it, e.clientX, e.clientY);
+  const acts = it ? qlCtxItemsFor(it) : [];
+  if (!acts.length) { qlCtxMenuHide(); return; } // 无可执行动作（文件标签等）：不拦截，保留默认行为
+  e.preventDefault();
+  qlCtxMenuShow(it, acts, e.clientX, e.clientY);
 }, true);
 document.addEventListener('click', e => { if (qlCtxItem && !e.target.closest('#ql-ctx-menu')) qlCtxMenuHide(); }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && qlCtxItem) qlCtxMenuHide(); });
@@ -569,7 +595,7 @@ api.onQlEvent(ev => {
   } else if (ev.type === 'agent-tab') {
     // 桥 tab.open：agent 页 = 隐藏 view 标签（标题显示任务名）；不进 active、不抢面板
     if (ql.items.some(i => i.id === ev.tabId)) return;
-    const it = { id: ev.tabId, kind: 'web', view: true, url: ev.url, title: '', agent: true, taskName: ev.taskName || '', inTask: true, loading: true };
+    const it = { id: ev.tabId, kind: 'web', view: true, url: ev.url, title: '', agent: true, origin: 'agent', taskName: ev.taskName || '', inTask: true, loading: true };
     ql.items.push(it);
     qlRenderTabs();
   } else if (ev.type === 'tab-removed') {
@@ -585,6 +611,7 @@ api.onQlEvent(ev => {
     // inTask：任务页标记（× = 收起）。任务结束（show:false）后保留页回普通标签，× 直接关闭
     if (ev.show === false) it.inTask = false;
     else if (ev.taskName) it.inTask = true;
+    if (ev.origin) it.origin = ev.origin; // agent 页/挂接页：决定右键菜单项（用户验收反馈①②）
     // 任务页恒显 agent 样式（用户验收①）：接管期间 ownership=user 也不得变回普通样式，避免与用户标签混淆
     it.agent = it.inTask ? true : ev.ownership === 'agent';
     qlRenderTabs();

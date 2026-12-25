@@ -73,6 +73,19 @@ function createQlControl() {
     }
     return linkUserPage(tabId, t.id);
   }
+  // 右键「取消接管」（用户验收反馈②）：把页从任务脱离、交还普通用户标签页。
+  // 其余页在 → 任务续存（user_control 不清：其它页可能仍被接管）；页尽 → finished。
+  function unhandoverPage(tabId) {
+    const e = byTab.get(tabId);
+    if (!e) return { ok: false, error: '该页当前不在任务中' };
+    const t = findTask(e.taskId);
+    if (!t) return { ok: false, error: '任务不存在' };
+    const pi = t.pages.findIndex(p => p.tabId === tabId);
+    if (pi >= 0) t.pages.splice(pi, 1);
+    byTab.delete(tabId);
+    if (t.pages.length === 0 && t.state !== 'closed') t.state = 'finished';
+    return { ok: true };
+  }
 
   // 门控：所有 agent 命令先过这里；通过是唯一放行路径
   function agentGate(tabId) {
@@ -124,6 +137,7 @@ function createQlControl() {
     const out = {
       taskId: t ? t.id : null, // main 反查任务用，免重名歧义（审查 I6）
       ownership: e.page.ownership,
+      origin: e.page.origin, // 渲染进程菜单区分：agent 页（彻底关闭）/挂接页（取消接管）
       state: t ? t.state : 'closed',
       taskName: t ? t.name : '',
       pages: t ? t.pages.map(p => ({ tabId: p.tabId, label: p.label, origin: p.origin, ownership: p.ownership })) : [],
@@ -182,7 +196,7 @@ function createQlControl() {
   function listTasks() {
     return [...tasks.values()].map(t => ({ id: t.id, name: t.name, termId: t.termId, state: t.state }));
   }
-  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, handoverUserPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
+  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, handoverUserPage, unhandoverPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
 }
 
 module.exports = { createQlControl };

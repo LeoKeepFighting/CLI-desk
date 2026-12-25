@@ -1043,7 +1043,7 @@ function qlCtlStateFor(tabId) {
   if (!st) return { show: false };
   // show=控制面存活：finished/closed 任务的保留页不推死控件（审查 I2）；user_control 期间条仍在（可归还）
   const alive = st.state === 'ready' || st.state === 'user_control';
-  return { show: alive, ownership: st.ownership, taskName: st.taskName, pageTitle: v ? v.webContents.getTitle() : '' };
+  return { show: alive, ownership: st.ownership, taskName: st.taskName, origin: st.origin, pageTitle: v ? v.webContents.getTitle() : '' };
 }
 // 焦点探测（Task 5，ql-ctl-smoke 实测 Electron 45）：wc.blur/view.setFocusable/wc.setFocusable
 // 均 undefined，仅 wc.focus 存在 → 无 setFocusable 可用，维持"不主动 focus + 遮罩拦输入 +
@@ -1062,7 +1062,7 @@ function pushQlCtlState(tabId) {
     syncQlFocus(tabId, state.ownership);
     try { v.webContents.send('ql-ctl-state', state); } catch { }
   }
-  qlEmit({ type: 'ctl-state', tabId, ownership: state.ownership, taskName: state.taskName, show: state.show });
+  qlEmit({ type: 'ctl-state', tabId, ownership: state.ownership, taskName: state.taskName, show: state.show, origin: state.origin });
 }
 
 ipcMain.on('ql-ctl-hello', e => {
@@ -1088,11 +1088,29 @@ ipcMain.on('ql-ctl-action', (e, payload) => {
     pushQlCtlState(tabId);
     if (win) { try { win.webContents.focus(); } catch { } } // 归还：焦点回终端
   } else if (action === 'stopTask') {
+    // 停止任务 = 控制面结束任务（用户验收反馈③：不再向绑定终端发 Ctrl+C——任务绑到会话
+    // 终端时会清空用户输入/打断会话，且旧实现发完 Ctrl+C 任务状态也没结束）。
+    // finishTask(无 keep)：agent 页销毁、用户页释放（挂接页交还用户）；之后 agent 命令得
+    // "任务已结束"。效应处理与 ql-bridge-cmds applyEffects 同形（finish 已验证路径），
+    // 并补齐 ql:view-close 的 cdp/snap 清理（幂等）。
     const st = ctl.ctlStatus(tabId);
-    const task = st && st.taskId ? ctl.getTask(st.taskId) : null; // taskId 反查，免重名杀错终端（审查 I6）
-    if (task && task.termId) {
-      const t = terms.get(task.termId);
-      if (t && t.proc) { try { t.proc.write('\x03'); } catch { } } // Ctrl+C 停 CLI 进程
+    if (st && st.taskId) {
+      const r = ctl.finishTask(st.taskId, []);
+      if (r.ok) {
+        for (const e of r.effects) {
+          if (e.kind === 'closeView') {
+            const q = ensureQlViews(); if (q) q.close(e.tabId);
+            if (qlCdp) qlCdp.detach(e.tabId);
+            if (qlSnap) qlSnap.invalidate(e.tabId);
+            ctl.viewGone(e.tabId); // 清控制条目：task.status/tab.list 不留幽灵页（审查 I2）
+            qlVisible.delete(e.tabId);
+            qlEmit({ type: 'tab-removed', tabId: e.tabId });
+          } else if (e.kind === 'releasePage') {
+            pushQlCtlState(e.tabId);
+          }
+        }
+        pushQlCtlState(tabId); // 点击来源页：任务已结束 → 遮罩/底条拆除（show:false）
+      }
     }
   }
 });
@@ -1154,6 +1172,12 @@ ipcMain.handle('ql:view-close', (_e, { tabId }) => {
 ipcMain.handle('ql:tab-handover', (_e, { tabId, name }) => {
   const r = ensureQlControl().handoverUserPage(tabId, name); // 无存活任务时按 name 自动建任务（用户验收③反馈）
   if (r.ok) pushQlCtlState(tabId);
+  return r;
+});
+// 右键「取消接管」（用户验收反馈②）：挂接页从任务脱离、交还普通标签页；其余页在则任务续存，页尽 finished
+ipcMain.handle('ql:tab-unhandover', (_e, { tabId }) => {
+  const r = ensureQlControl().unhandoverPage(tabId);
+  if (r.ok) pushQlCtlState(tabId); // show:false → 遮罩/底条拆除 + 标签回普通样式
   return r;
 });
 // 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程按帧插值（open 220ms / close 300ms），

@@ -211,3 +211,31 @@ test('handoverUserPage：无存活任务时按 autoName 自动建任务挂接（
   assert.ok(r2.ok && r2.flip === true);
   assert.strictEqual(c.ctlStatus('u2').taskId, t.id); // 第二页挂到同一自动任务
 });
+test('unhandoverPage：脱离任务，其余页在则任务续存；再脱离拒绝', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('T', 'term');
+  c.attachPage(taskId, 'a1', 'agent');
+  c.linkUserPage('q1', taskId); // 挂接的用户页（交给 agent）
+  const r = c.unhandoverPage('q1');
+  assert.ok(r.ok);
+  assert.strictEqual(c.ctlStatus('q1'), null); // 不再是任务页
+  const t = c.getTask(taskId);
+  assert.deepStrictEqual(t.pages.map(p => p.tabId), ['a1']); // agent 页还在，任务续存
+  assert.strictEqual(t.state, 'ready');
+  assert.strictEqual(c.unhandoverPage('q1').ok, false); // 幂等拒绝
+});
+test('unhandoverPage：页尽 → 任务 finished', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('T', 'term');
+  c.linkUserPage('q1', taskId);
+  assert.ok(c.unhandoverPage('q1').ok);
+  assert.strictEqual(c.getTask(taskId).state, 'finished');
+});
+test('ctlStatus：带 origin（渲染进程区分 agent 页/挂接页）', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('T', 'term');
+  c.attachPage(taskId, 'a1', 'agent');
+  c.linkUserPage('q1', taskId);
+  assert.strictEqual(c.ctlStatus('a1').origin, 'agent');
+  assert.strictEqual(c.ctlStatus('q1').origin, 'user');
+});
