@@ -259,7 +259,8 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
     cols: cols || 120,
     rows: rows || 30,
     cwd: dir,
-    env: childEnv(),
+    // CLI_DESK_TERM_ID: 桥 CLI 在会话内运行时自动继承，用于 view↔终端绑定（计划② Task 1）
+    env: { ...childEnv(), CLI_DESK_TERM_ID: termId },
     useConpty: true,
   });
   const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0 };
@@ -1000,6 +1001,24 @@ function ensureQlViews() {
   if (!qlViews && win) qlViews = createQlViews({ win, emit: ev => { try { win.webContents.send('ql:event', ev); } catch { } } });
   return qlViews;
 }
+
+// ---------- 速览接管桥（命名管道服务器，计划②）----------
+const { createQlBridgeServer } = require('./ql-bridge');
+let qlBridge = null;
+function ensureQlBridge() {
+  if (qlBridge) return qlBridge;
+  qlBridge = createQlBridgeServer({
+    pipeName: 'cli-desk-ql-bridge',
+    log: m => qlDiag('[bridge] ' + m),
+    // Task 1 只有 ping；命令面在计划② Task 6 扩展（deps 经闭包取 qlViews/terms/win）
+    handler: (req, respond) => {
+      if (req.cmd === 'ping') return respond({ ok: true, data: { pong: true, termId: req.termId || null } });
+      respond({ ok: false, error: 'unknown command: ' + req.cmd });
+    },
+  });
+  qlBridge.start();
+  return qlBridge;
+}
 ipcMain.handle('ql:view-open', (_e, { tabId, url }) => { const q = ensureQlViews(); if (q) q.open(tabId, url); });
 ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => {
   const q = ensureQlViews();
@@ -1209,6 +1228,7 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   startWatch();
+  ensureQlBridge(); // 接管桥管道服务器（计划②；不依赖 win，ready 即起）
   pruneStatuslineCache();
   watchUsage();
   setInterval(() => send('usage:update', readUsage()), 60000);
