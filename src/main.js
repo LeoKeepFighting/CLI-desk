@@ -1367,56 +1367,129 @@ ipcMain.handle('ql:view-zoom', (_e, { tabId, action }) => {
   }
   return { ok: true, level: next, pct: Math.round(Math.pow(1.2, next) * 100) };
 });
-// 翻译成中文:googtrans cookie + Google 翻译 widget element.js 动态注入(2026-12-25 桥内实测可行:
-// 页面内联翻译 + 右上角「由 翻译强力驱动」组件;恢复=清 cookie+重载)。executeJavaScript 不受页面 CSP,
-// element.js 本身受 CSP 限制,站点拦截时 onerror/超时 → 报错给渲染进程 toast。
-const QL_TRANSLATE_INJECT_JS = `(function(){
-  return new Promise(function(resolve){
-    var done = false;
-    function fin(v) { if (!done) { done = true; resolve(v); } }
-    try {
-      if (window.__qlTr) { fin('already'); return; }
-      var h = location.hostname;
-      if (h) document.cookie = 'googtrans=/auto/zh-CN; path=/; domain=' + h;
-      document.cookie = 'googtrans=/auto/zh-CN; path=/';
-      window.__qlTr = true;
-      window.googleTranslateElementInit = function() {
-        try {
-          var slot = document.getElementById('ql-translator-slot');
-          if (!slot) {
-            slot = document.createElement('div');
-            slot.id = 'ql-translator-slot';
-            slot.setAttribute('style', 'position:fixed;top:8px;right:8px;z-index:2147483646');
-            document.body.appendChild(slot);
-          }
-          new google.translate.TranslateElement({ pageLanguage: 'auto', includedLanguages: 'zh-CN' }, 'ql-translator-slot');
-          fin('ok');
-        } catch (e) { fin('fail:' + e.message); }
-      };
-      var s = document.createElement('script');
-      s.src = 'https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';
-      s.onerror = function() { fin('fail:翻译脚本加载失败(检查网络/代理)'); };
-      document.documentElement.appendChild(s);
-      setTimeout(function() { fin('fail:翻译脚本加载超时'); }, 10000);
-    } catch (e) { fin('fail:' + (e && e.message || e)); }
-  });
+// 翻译成中文(2026-12-25 二次改版:谷歌 widget → Strata 本地模型。用户反馈谷歌版没反应;
+// 本地网关 127.0.0.1 免代理免 CSP 免密钥,质量/对齐实测过关):
+// 提取页面文本节点 → /v1/messages 分批翻译(1600 字符/批,实测 ~6s/批、~100 tok/s、服务端串行)
+// → 逐批写回 DOM(渐进生效,首批 ~7s 可见)。恢复原文 = 重载(DOM 替换无残留,不再有 cookie)。
+// 实测数据在 99-temp 探针(已删):单批 1604 字符 6.3s/630out、3 并发总耗时=串行和 → 并发 2 即可。
+const QL_EXTRACT_JS = `(function(){
+  if (!document.body) return JSON.stringify({ gen: 0, texts: [] });
+  var SKIP = { SCRIPT:1, STYLE:1, NOSCRIPT:1, TEMPLATE:1, TEXTAREA:1, SELECT:1, OPTION:1, IFRAME:1, OBJECT:1, VIDEO:1, AUDIO:1, CANVAS:1 };
+  var nodes = [], texts = [];
+  var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+  var n;
+  while ((n = w.nextNode())) {
+    var p = n.parentElement;
+    if (!p || SKIP[p.tagName]) continue;
+    if (p.closest && p.closest('.notranslate,[translate="no"],#ql-bridge-bar,#ql-bridge-confirm,#ql-bridge-toast')) continue;
+    var t = (n.nodeValue || '').trim();
+    if (!t) continue;
+    if (t.length < 2 && !/[A-Za-z]/.test(t)) continue;
+    var cjk = (t.match(/[\\u4e00-\\u9fff]/g) || []).length;
+    if (cjk / t.length > 0.4) continue;
+    nodes.push(n); texts.push(t);
+  }
+  window.__qltNodes = nodes;
+  window.__qltGen = (window.__qltGen || 0) + 1;
+  return JSON.stringify({ gen: window.__qltGen, texts: texts });
 })()`;
+// gen 校验:提取到写回期间页面被翻译过/导航过 → 节点引用失效,跳过防错位
+const qlApplyJs = (map, gen) => `(function(){
+  if (window.__qltGen !== ${gen}) return 'stale';
+  var map = ${JSON.stringify(map)};
+  var nodes = window.__qltNodes || [];
+  var n = 0;
+  for (var k in map) {
+    var node = nodes[+k];
+    if (!node || !node.isConnected) continue;
+    var raw = node.nodeValue || '';
+    var lead = (raw.match(/^\\s*/) || [''])[0];
+    var trail = (raw.match(/\\s*$/) || [''])[0];
+    node.nodeValue = lead + map[k] + trail;
+    n++;
+  }
+  return String(n);
+})()`;
+function qlChunkTexts(texts) { // [{gi,text}] 分批:≤60 节点且 ≤1600 字符(实测单批 ~6s,渐进粒度合适)
+  const chunks = [];
+  let cur = [], len = 0;
+  for (let gi = 0; gi < texts.length; gi++) {
+    if (cur.length && (cur.length >= 60 || len + texts[gi].length > 1600)) { chunks.push(cur); cur = []; len = 0; }
+    cur.push({ gi, text: texts[gi] });
+    len += texts[gi].length;
+  }
+  if (cur.length) chunks.push(cur);
+  return chunks;
+}
+async function qlStrataModel() { // 模型 id 现取(/v1/models),失败回退当前装机配置名
+  try {
+    const r = await fetch(`http://127.0.0.1:${services.SERVICES.strata.port}/v1/models`, { headers: { 'anthropic-version': '2023-06-01' }, signal: AbortSignal.timeout(10000) });
+    const j = await r.json();
+    const id = j && j.data && j.data[0] && j.data[0].id;
+    if (id) return id;
+  } catch { }
+  return 'qwen4-35b-a3b-ud-q4_k_xl';
+}
+async function qlStrataTranslate(model, arr) {
+  const r = await fetch(`http://127.0.0.1:${services.SERVICES.strata.port}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': 'strata', 'anthropic-version': '2023-06-01' },
+    signal: AbortSignal.timeout(120000),
+    body: JSON.stringify({
+      model,
+      max_tokens: Math.min(6000, arr.join('').length * 2 + 300),
+      messages: [{
+        role: 'user',
+        content: 'Translate each string of this JSON array to Simplified Chinese. Keep numbers, URLs, code, and brand names as-is. Output ONLY a valid JSON array with exactly ' + arr.length + ' elements. No markdown fences, no explanation.\n' + JSON.stringify(arr),
+      }],
+    }),
+  });
+  if (!r.ok) throw new Error('Strata HTTP ' + r.status);
+  const j = await r.json();
+  let out = (j.content || []).map(c => c.text || '').join('').trim();
+  out = out.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const parsed = JSON.parse(out);
+  if (!Array.isArray(parsed) || parsed.length !== arr.length) throw new Error('批次对齐失败');
+  return parsed.map(String);
+}
+const qlTranslating = new Set(); // 同页翻译去重:进行中拒重复发起(双管道并发会错位写回)
 ipcMain.handle('ql:view-translate', async (_e, { tabId, to }) => {
   const q = ensureQlViews(); if (!q) return { ok: false, error: 'view 不可用' };
   const v = q._views.get(tabId); if (!v) return { ok: false, error: 'view 不可用' };
   const wc = v.webContents;
+  if (!to) { try { wc.reload(); } catch { } return { ok: true }; } // 恢复原文:重载即清
+  if (qlTranslating.has(tabId)) return { ok: false, error: '正在翻译中,请稍候' };
+  qlTranslating.add(tabId);
   try {
-    if (!to) { // 恢复原文:清 googtrans(两种域变体)+ 重载
-      await wc.executeJavaScript(`(function(){var h=location.hostname;var e='expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';if(h)document.cookie='googtrans=; '+e+'; domain='+h;document.cookie='googtrans=; '+e;return true})()`);
-      wc.reload();
-      return { ok: true };
+    const ex = JSON.parse((await wc.executeJavaScript(QL_EXTRACT_JS)) || '{}');
+    const texts = Array.isArray(ex.texts) ? ex.texts : [];
+    if (!texts.length) return { ok: true, count: 0 };
+    const chunks = qlChunkTexts(texts);
+    const model = await qlStrataModel();
+    let applied = 0, failed = 0;
+    const runChunk = async ch => {
+      let arr = null;
+      for (let attempt = 0; attempt < 2 && !arr; attempt++) {
+        try { arr = await qlStrataTranslate(model, ch.map(x => x.text)); } catch { }
+      }
+      if (!arr) { failed += ch.length; return; }
+      const map = {};
+      ch.forEach((x, k) => { map[x.gi] = arr[k]; }); // 全局节点序号 → 译文(按批内位置对齐)
+      try {
+        const n = parseInt(await wc.executeJavaScript(qlApplyJs(map, ex.gen)), 10);
+        applied += Number.isFinite(n) ? n : 0;
+      } catch { }
+    };
+    for (let i = 0; i < chunks.length; i += 2) { // 服务端串行,并发 2 只是排队重叠
+      await Promise.all(chunks.slice(i, i + 2).map(runChunk));
     }
-    const r = await wc.executeJavaScript(QL_TRANSLATE_INJECT_JS);
-    if (r === 'ok' || r === 'already') return { ok: true };
-    return { ok: false, error: String(r || '').startsWith('fail:') ? String(r).slice(5) : '注入失败' };
+    if (!applied) return { ok: false, error: failed ? '翻译失败:Strata 未响应(可在面板启动 Strata 后重试)' : '没有可翻译的内容' };
+    return { ok: true, count: applied, failed };
   } catch (err) {
-    return { ok: false, error: String((err && err.message) || err) };
-  }
+    const msg = String((err && err.message) || err);
+    if (/destroyed|closed|crashed|detached/i.test(msg)) return { ok: false, error: '页面已变化,请重新点「译」' };
+    return { ok: false, error: msg };
+  } finally { qlTranslating.delete(tabId); }
 });
 // 彻底关闭 view 标签：渲染进程对 agent 页也走这条（主进程按控制面有无 entry 分支——
 // 有 entry = agent 页：同步 closeTaskPage（任务 closed/finished）；用户页无 entry，零副作用）。

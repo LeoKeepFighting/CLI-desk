@@ -234,18 +234,23 @@ function qlShowView(it) {
     }
     if (act === 'translate') {
       const to = !it.translated;
-      const r = await api.qlViewTranslate({ tabId: it.id, to });
+      if (to) toast('正在翻译成中文…(Strata 本地模型,逐段生效)');
+      let r;
+      try { r = await api.qlViewTranslate({ tabId: it.id, to }); }
+      catch (e) { r = { ok: false, error: String((e && e.message) || e) }; } // invoke 拒绝也不静默(此前"没反应"的可能形态之一)
       if (r && r.ok) {
         it.translated = to;
         const b = ui.actions.querySelector('[data-w="translate"]');
         if (b) { b.classList.toggle('on', to); b.title = to ? '恢复原文' : '翻译成中文'; }
-        toast(to ? '页面已翻译成中文' : '已恢复原文');
+        if (!to) toast('已恢复原文(页面重载)');
+        else if (!r.count) toast('该页没有需要翻译的内容');
+        else toast(`已翻译成中文(${r.count} 段${r.failed ? ',' + r.failed + ' 段失败' : ''})`);
       } else {
         toast('翻译失败:' + ((r && r.error) || '未知错误'));
       }
     }
   };
-  const onWebClick = e => { const b = e.target.closest('[data-w]'); if (b) onWebAct(b.dataset.w); };
+  const onWebClick = e => { const b = e.target.closest('[data-w]'); if (b) Promise.resolve(onWebAct(b.dataset.w)).catch(err => toast('操作失败:' + ((err && err.message) || err))); };
   ui.actions.onclick = onWebClick;
   ui.toolbar.onclick = onWebClick;
   const msg = it.loading ? `<div class="pv-miss"><span class="spin"></span>&nbsp; 正在内嵌打开…</div>`
