@@ -58,12 +58,13 @@
 
   // ---------- 详情视图状态（WS/终端/定时器都在这套里，切视图必须整体拆） ----------
   let ws = null, wsIntent = false, term = null, fitAddon = null;
-  let rzHandler = null, rzTimer = null, decoder = null;
+  let rzHandler = null, rzTimer = null, decoder = null, trTimer = null;
 
   function teardownDetail() {
     wsIntent = false;
     if (ws) { const w = ws; ws = null; w.onopen = w.onmessage = w.onclose = w.onerror = null; try { w.close(); } catch (e) { } }
     if (rzTimer) { clearTimeout(rzTimer); rzTimer = null; }
+    if (trTimer) { clearInterval(trTimer); trTimer = null; }
     if (rzHandler) { window.removeEventListener('resize', rzHandler); rzHandler = null; }
     if (term) { const t = term; term = null; try { t.dispose(); } catch (e) { } }
     fitAddon = null;
@@ -217,13 +218,21 @@
     const host = el('div', { class: 'term-host' });
     const input = el('input', { class: 'chat-input', type: 'text', placeholder: '输入内容…', autocomplete: 'off' });
     const sendBtn = el('button', { class: 'btn primary', onclick: send }, '发送');
+    // 终端/记录切换（独立滚动需求）：「记录」= 会话 jsonl 转录、原生滚动纯本地；
+    // 「终端」保持实时镜像（共享 TUI 视图，不滚动）。输入条两页都可见，回复照旧走终端。
+    const trHost = el('div', { class: 'tr-host' });
+    trHost.style.display = 'none';
+    const segTerm = el('button', { class: 'seg-btn on', onclick: () => setTab('term') }, '终端');
+    const segTr = el('button', { class: 'seg-btn', onclick: () => setTab('tr') }, '记录');
     app.append(
       el('div', { class: 'topbar' },
         el('button', { class: 'btn', onclick: () => showList() }, '‹ 列表'),
         el('span', { class: 'term' }, termId),
         badge),
       el('div', { class: 'detail-cwd' }, cwd || ''),
+      el('div', { class: 'seg' }, segTerm, segTr),
       host,
+      trHost,
       el('div', { class: 'inputbar' }, input, sendBtn));
 
     // xterm：规格钉死 fontSize 13 / 背景 #0c1017 / convertEol:false
@@ -252,45 +261,21 @@
       sessCols = cols; sessRows = rows;
     }
 
-    // 触摸滚动（验收#2 二轮修复）：实测 Claude TUI 在屏幕区域内绘制、终端 scrollback 恒空，
-    // 本地 scrollLines 无效；真正的滚动=TUI 收滚轮事件后内部重绘（桌面滚轮即此通路）。
-    // 单指竖划改为发 {"t":"scroll"} 给服务端合成 SGR 滚轮序列写 PTY；60ms 节流、其间累积批量。
-    // preventDefault 拦 iOS 页面回弹与合成鼠标事件；代价是手机端触摸选中失效（选中阅读在桌面做）。
-    let tY = null, tX = null, tAcc = 0, lastScrollSend = 0, pendingScroll = 0;
-    const rowH = () => {
-      const r = host.querySelector('.xterm-rows > div');
-      const h = r ? r.getBoundingClientRect().height : 0;
-      return h > 4 ? h : 16;
-    };
-    const flushScroll = () => {
-      const n = pendingScroll;
-      pendingScroll = 0;
-      if (!n) return;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ t: 'scroll', lines: n }));
-        lastScrollSend = Date.now();
-      }
-    };
+    // 独立滚动需求（验收⑥重做）：手机竖划不再发送任何终端事件——旧方案合成滚轮序列滚的是
+    // 共享 TUI 视图，手机与桌面会一起动（用户否决）。历史阅读由「记录」视图承担（原生滚动）；
+    // 这里只保留超宽会话的横向平移兜底（验收#5）。preventDefault 拦 iOS 页面回弹与合成鼠标事件。
+    let tX = null;
     host.addEventListener('touchstart', e => {
-      if (e.touches.length === 1) { tY = e.touches[0].clientY; tX = e.touches[0].clientX; tAcc = 0; }
+      if (e.touches.length === 1) tX = e.touches[0].clientX;
     }, { passive: true });
     host.addEventListener('touchmove', e => {
-      if (tY == null || e.touches.length !== 1) return;
-      const y = e.touches[0].clientY, x = e.touches[0].clientX;
-      tAcc += tY - y; // 手指上移为正 → lines 正（朝更新内容，滚轮下 65）
-      tY = y;
-      const h = rowH();
-      const lines = Math.trunc(tAcc / h);
-      if (lines !== 0) {
-        tAcc -= lines * h;
-        pendingScroll += lines;
-        if (Date.now() - lastScrollSend > 60) flushScroll();
-      }
-      if (tX != null && host.scrollWidth > host.clientWidth) host.scrollLeft += tX - x; // 超宽会话横向平移兜底（验收#5）
+      if (tX == null || e.touches.length !== 1) return;
+      const x = e.touches[0].clientX;
+      if (host.scrollWidth > host.clientWidth) host.scrollLeft += tX - x; // 超宽会话横向平移兜底（验收#5）
       tX = x;
       e.preventDefault();
     }, { passive: false });
-    const endTouch = () => { tY = null; tX = null; tAcc = 0; flushScroll(); };
+    const endTouch = () => { tX = null; };
     host.addEventListener('touchend', endTouch);
     host.addEventListener('touchcancel', endTouch);
     rzHandler = () => {
@@ -303,6 +288,44 @@
       }, 200);
     };
     window.addEventListener('resize', rzHandler);
+
+    // ---------- 记录视图：会话转录（GET /api/transcript），原生滚动纯本地、零发终端 ----------
+    let trLastJson = null, trOk = false;
+    function setTab(tab) {
+      segTerm.className = 'seg-btn' + (tab === 'term' ? ' on' : '');
+      segTr.className = 'seg-btn' + (tab === 'tr' ? ' on' : '');
+      host.style.display = tab === 'term' ? '' : 'none';
+      trHost.style.display = tab === 'tr' ? '' : 'none';
+      if (tab === 'term' && term) { try { term.refresh(0, term.rows - 1); } catch (e) { } } // display:none→块 后重绘
+      if (tab === 'tr') {
+        loadTranscript();
+        if (!trTimer) trTimer = setInterval(loadTranscript, 5000); // 服务端 mtime 缓存，无变化时零成本
+      } else if (trTimer) { clearInterval(trTimer); trTimer = null; }
+    }
+    async function loadTranscript() {
+      let entries;
+      try {
+        const res = await api('/api/transcript?termId=' + encodeURIComponent(termId));
+        if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), { status: res.status });
+        entries = (await res.json()).entries || [];
+      } catch (e) {
+        if (e.unauthorized) return; // api() 已跳未配对视图
+        if (!trOk) { trHost.innerHTML = ''; trHost.append(el('div', { class: 'empty' }, e.status === 404 ? '该会话暂无记录' : '记录加载失败')); }
+        return; // 已成功加载过 → 瞬时错误不打断阅读，等下轮轮询
+      }
+      const json = JSON.stringify(entries);
+      if (json === trLastJson) return; // 无变化 → 不动 DOM，不打扰阅读
+      trLastJson = json; trOk = true;
+      const atBottom = trHost.scrollHeight - trHost.scrollTop - trHost.clientHeight < 60; // 翻历史中不拽回
+      trHost.innerHTML = '';
+      if (!entries.length) { trHost.append(el('div', { class: 'empty' }, '暂无记录')); return; }
+      for (const en of entries) {
+        trHost.append(el('div', { class: 'tr-msg tr-' + en.role },
+          el('div', { class: 'tr-role' }, en.role === 'user' ? '我' : en.role === 'assistant' ? 'Claude' : '工具'),
+          el('div', { class: 'tr-text' }, en.text)));
+      }
+      if (atBottom) trHost.scrollTop = trHost.scrollHeight; // 在底部时跟随新内容
+    }
 
     function send() {
       const msg = input.value;

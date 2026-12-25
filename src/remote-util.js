@@ -45,19 +45,4 @@ function pairUrl(host, port, token) {
   return `http://${host}:${port}/#k=${encodeURIComponent(token)}`;
 }
 
-// 手机滑动滚动 → SGR 滚轮序列（验收#2 二轮实锤：Claude TUI 在屏幕区域内绘制、终端 scrollback
-// 恒空，本地视口滚动无效；真正的滚动=TUI 收滚轮鼠标事件后内部重绘，桌面滚轮即此通路）。
-// lines>0=看更新内容（滚轮下 65）；<0=回历史（滚轮上 64）。坐标取会话网格中心即可（TUI 滚动不挑坐标）。
-function wheelSeq(lines, cols, rows) {
-  const n = Math.max(-50, Math.min(50, Math.trunc(Number(lines)) || 0));
-  if (!n) return '';
-  const btn = n > 0 ? 65 : 64;
-  const x = Math.max(1, Math.floor((cols || 80) / 2));
-  const y = Math.max(1, Math.floor((rows || 24) / 2));
-  const ev = '\x1b[<' + btn + ';' + x + ';' + y;
-  let s = '';
-  for (let i = 0; i < Math.abs(n); i++) s += ev + 'M' + ev + 'm';
-  return s;
-}
-
-module.exports = { lastSnippet, pickLanIp, allocTermId, pairUrl, wheelSeq };
+module.exports = { lastSnippet, pickLanIp, allocTermId, pairUrl };

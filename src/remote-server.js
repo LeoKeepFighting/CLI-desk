@@ -100,6 +100,21 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
         return send(res, 500, { error: String((e && e.message) || e) });
       }
     }
+    if (method === 'GET' && pathname === '/api/transcript') {
+      // 记录视图（独立滚动需求）：termId → 会话 jsonl 转录条目，手机原生滚动纯本地，零发终端。
+      // ctx.getTranscript 返回 null → 404（会话未知）；空数组 → 200（新会话还没落盘，暂无记录）。
+      let sp = null;
+      try { sp = new URL(req.url, 'http://localhost').searchParams; } catch { }
+      const termId = sp && sp.get('termId');
+      if (!termId) return send(res, 400, { error: 'termId required' });
+      try {
+        const entries = ctx.getTranscript ? ctx.getTranscript(termId) : null;
+        if (!entries) return send(res, 404, { error: 'unknown session' });
+        return send(res, 200, { entries });
+      } catch (e) {
+        return send(res, 500, { error: String((e && e.message) || e) });
+      }
+    }
     const m = /^\/api\/scrollback\/([^/]+)$/.exec(pathname);
     if (method === 'GET' && m) {
       const termId = decodeURIComponent(m[1]);
@@ -165,8 +180,8 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
   // 手机要先按会话真实尺寸摆好终端再收流，否则桌面宽度的流在窄视口里错位，验收#5）→
   // 二进制帧发回放（非空才发）→ 文本帧 {"t":"ready"} → 之后广播实时二进制帧。
   // 会话尺寸变化（桌面窗口缩放）时经 broadcastSize 发同款 size 帧。
-  // 客户端→服务端只认文本 JSON {"t":"input","data":string} → ctx.writeInput、
-  // {"t":"scroll","lines":n} → ctx.scrollInput（TUI 屏内绘制、scrollback 恒空，滚动必须走滚轮序列）；其他一律忽略。
+  // 客户端→服务端只认文本 JSON {"t":"input","data":string} → ctx.writeInput；其他一律忽略。
+  // 没有 scroll 消息（独立滚动需求）：历史阅读走「记录」视图（GET /api/transcript，手机纯本地滚动）。
 
   function subscribe(termId, ws) {
     if (!subs.has(termId)) subs.set(termId, new Set());
@@ -200,13 +215,9 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
         try { m = JSON.parse(String(data)); } catch { return; }
         if (m && m.t === 'input' && typeof m.data === 'string') {
           try { ctx.writeInput(termId, m.data); } catch (e) { log('writeInput err: ' + ((e && e.message) || e)); }
-        } else if (m && m.t === 'scroll') {
-          // 手机滑动滚动：lines>0 看更新（滚轮下），<0 回历史（滚轮上）；单条钳制 ±50，非法忽略
-          const n = Math.max(-50, Math.min(50, Math.trunc(Number(m.lines)) || 0));
-          if (n && ctx.scrollInput) {
-            try { ctx.scrollInput(termId, n); } catch (e) { log('scrollInput err: ' + ((e && e.message) || e)); }
-          }
         }
+        // 其余一律忽略。刻意没有 scroll 消息（独立滚动需求）：手机滑动只滚本地「记录」视图
+        // （GET /api/transcript），不再作用于共享 TUI 视图——否则手机与桌面会一起滚动。
       });
       ws.on('close', () => unsubscribe(termId, ws));
       ws.on('error', () => { });

@@ -10,6 +10,7 @@ function fakeCtx(over = {}) {
     replay: () => 'abc',
     writeInput: () => {},
     hasSession: t => t === 'r1',
+    getTranscript: t => (t === 'r1' ? [{ role: 'user', text: 'hi' }] : null),
     ...over,
   };
 }
@@ -108,6 +109,32 @@ test('POST resume 缺 sessionId → 400', () => withServer(fakeCtx(), async url 
 test('未知 /api/x → 404', () => withServer(fakeCtx(), async url => {
   const res = await fetch(url + 'api/x', { headers: H });
   assert.equal(res.status, 404);
+}));
+
+// ---------- 记录视图转录接口（独立滚动需求：手机「记录」只读会话 jsonl，零发终端） ----------
+
+test('GET /api/transcript 无 token → 401（鉴权仍先行）', () => withServer(fakeCtx(), async url => {
+  const res = await fetch(url + 'api/transcript?termId=r1');
+  assert.equal(res.status, 401);
+}));
+
+test('GET /api/transcript 缺 termId → 400', () => withServer(fakeCtx(), async url => {
+  const res = await fetch(url + 'api/transcript', { headers: H });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'termId required');
+}));
+
+test('GET /api/transcript?termId=r1 → 200 entries（ctx.getTranscript 直通）', () => withServer(fakeCtx(), async url => {
+  const res = await fetch(url + 'api/transcript?termId=r1', { headers: H });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(body.entries, [{ role: 'user', text: 'hi' }]);
+}));
+
+test('GET /api/transcript 未知会话 → 404 unknown session', () => withServer(fakeCtx(), async url => {
+  const res = await fetch(url + 'api/transcript?termId=zz', { headers: H });
+  assert.equal(res.status, 404);
+  assert.equal((await res.json()).error, 'unknown session');
 }));
 
 test('端口占用 start 被拒；stop 后再 start 可用', async () => {

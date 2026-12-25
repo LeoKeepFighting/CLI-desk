@@ -408,8 +408,9 @@ ipcMain.handle('pty:kill', (_e, termId) => {
 const { createRing } = require('./remote-ring');
 const { createRemoteServer } = require('./remote-server');
 const { qrSvg } = require('./remote-qr');
-const { lastSnippet, pickLanIp, allocTermId, pairUrl, wheelSeq } = require('./remote-util');
+const { lastSnippet, pickLanIp, allocTermId, pairUrl } = require('./remote-util');
 const { createSerial } = require('./remote-serial');
+const transcript = require('./remote-transcript');
 let remoteServer = null;
 let remoteStarting = null;   // start() promise，pair-info 等待用
 let remoteUrl = null;        // start 成功后的 url（http://host:port/）
@@ -492,14 +493,19 @@ function buildRemoteCtx() {
       }));
     },
     hasSession: termId => terms.has(termId),
-    scrollInput: (termId, lines) => {
-      // 手机滑动 = 合成 SGR 滚轮序列直写 PTY（与桌面滚轮→TUI 内部滚动同通路，验收#2 二轮）。
-      // 不追加 \r（滚动不是输入提交）；单段原子写入，不经串行队列（无两步交错问题）。
+    getTranscript: termId => {
+      // 记录视图（独立滚动需求）：termId → 会话 jsonl 转录条目，手机原生滚动纯本地、零发终端。
+      // sessionId 走白名单校验防路径穿越；新会话还没落盘 → 空数组（200）；未知 → null（404）。
       const t = terms.get(termId);
-      if (!t) return;
-      const s = wheelSeq(lines, (t.size || {}).cols, (t.size || {}).rows);
-      if (!s) return;
-      try { t.proc.write(s); } catch (e) { remoteLog('scroll err: ' + e.message); }
+      const sid = t && t.sessionId;
+      if (!sid || !/^[A-Za-z0-9-]+$/.test(sid)) return null;
+      let dirs;
+      try { dirs = fs.readdirSync(scanner.PROJECTS_DIR); } catch (e) { return null; }
+      for (const d of dirs) {
+        const f = path.join(scanner.PROJECTS_DIR, d, sid + '.jsonl');
+        if (fs.existsSync(f)) return transcript.readTranscript(f);
+      }
+      return null;
     },
   };
 }

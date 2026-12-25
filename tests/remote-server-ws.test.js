@@ -111,18 +111,16 @@ test('broadcastSize → 只发该 termId 的订阅者', () => withServer(fakeCtx
   b.ws.close();
 }));
 
-test('WS scroll 消息 → ctx.scrollInput 收到 lines（服务端钳制 ±50，非法忽略）', () => {
+test('WS scroll 消息一律忽略（独立滚动需求：手机滑动不得作用于终端）', () => {
   const scrolls = [];
   return withServer(fakeCtx({ scrollInput: (id, lines) => scrolls.push([id, lines]) }), async url => {
-  const { ws } = await openOk(wsBase(url), 'termId=r1&k=tok');
-  ws.send(JSON.stringify({ t: 'scroll', lines: 5 }));
-  ws.send(JSON.stringify({ t: 'scroll', lines: 999 }));
-  ws.send(JSON.stringify({ t: 'scroll', lines: -3 }));
-  ws.send(JSON.stringify({ t: 'scroll' }));
-  ws.send(JSON.stringify({ t: 'scroll', lines: 'x' }));
-  await sleep(300);
-  assert.deepEqual(scrolls, [['r1', 5], ['r1', 50], ['r1', -3]]);
-  ws.close();
+    const { ws } = await openOk(wsBase(url), 'termId=r1&k=tok');
+    ws.send(JSON.stringify({ t: 'scroll', lines: 5 }));
+    ws.send(JSON.stringify({ t: 'scroll', lines: -3 }));
+    await sleep(200);
+    assert.deepEqual(scrolls, []); // 服务端不再转发 ctx.scrollInput——滚动只属于手机本地「记录」视图
+    assert.equal(ws.readyState, 1); // 连接不受影响
+    ws.close();
   });
 });
 

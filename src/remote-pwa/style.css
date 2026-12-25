@@ -7,7 +7,9 @@ body {
   font: 15px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   overscroll-behavior: none;
 }
-#app { min-height: 100dvh; display: flex; flex-direction: column; }
+/* height（非 min-height）：锁定视口高度，让 .list/.tr-host 等 flex:1 子页成为真正的内部滚动容器——
+   否则长内容撑高 #app、滚动落到 document 层，详情页输入条会被滚出屏幕（记录视图 E2E 实测）。 */
+#app { height: 100dvh; display: flex; flex-direction: column; }
 
 /* 顶栏 */
 .topbar {
@@ -109,4 +111,30 @@ body {
   background: #2d333b; color: #d8dee9; border: 1px solid #444c56;
   padding: 8px 16px; border-radius: 999px; font-size: 13px; z-index: 99;
   max-width: 90vw; box-shadow: 0 4px 14px #0008;
+}
+
+/* 记录视图（独立滚动需求）：终端/记录切换 + 会话转录（原生滚动、纯本地） */
+.seg { display: flex; gap: 6px; padding: 8px 14px 0; flex: none; }
+.seg-btn {
+  flex: 1; background: #131a23; color: #9aa7b4; border: 1px solid #1c2733;
+  border-radius: 8px; padding: 7px 0; font-size: 14px; cursor: pointer;
+}
+.seg-btn.on { background: #14263e; border-color: #1f6feb; color: #79c0ff; font-weight: 600; }
+.tr-host {
+  flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+}
+.tr-msg { margin-bottom: 12px; }
+.tr-role { font-size: 11px; color: #768390; margin-bottom: 2px; }
+.tr-text {
+  white-space: pre-wrap; word-break: break-word;
+  background: #131a23; border: 1px solid #1c2733; border-left-width: 3px;
+  border-radius: 10px; padding: 8px 10px; font-size: 14px; line-height: 1.55;
+}
+.tr-user .tr-text { border-left-color: #1f6feb; }
+.tr-assistant .tr-text { border-left-color: #3fb950; }
+.tr-tool .tr-role { color: #586069; }
+.tr-tool .tr-text {
+  color: #768390; background: #10151c; font-size: 12px; padding: 5px 8px;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
 }
