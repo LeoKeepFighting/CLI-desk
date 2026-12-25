@@ -361,8 +361,10 @@ async function runningControlVersion() {
     const { execFile } = require('child_process');
     const ps = `$c = Get-NetTCPConnection -LocalPort ${SERVICES.strata.port} -State Listen -ErrorAction Stop | Select-Object -First 1; (Get-CimInstance Win32_Process -Filter ("ProcessId=" + $c.OwningProcess)).CommandLine`;
     const out = await new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 5000, windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(String(stdout)))));
-    const m = out.match(/^(.*)[\\/]serve[\\/]server\.py/);
-    if (m) ver = fs.readFileSync(path.join(m[1], 'VERSION'), 'utf8').trim();
+    // cmdline 形如 "<python.exe> <server.py> --args":按空白切出 server.py 那个实参,
+    // 其目录上两级才是 Control 根。旧正则抓了含 python.exe 的整段前缀,VERSION 读取必失败回退旧版
+    const serverPy = String(out).trim().split(/\s+/).find(t => /[\\/]serve[\\/]server\.py$/i.test(t));
+    if (serverPy) ver = fs.readFileSync(path.join(path.dirname(path.dirname(serverPy)), 'VERSION'), 'utf8').trim();
   } catch { }
   if (!ver) { try { ver = fs.readFileSync(path.join(STRATA_TERMINAL, 'current', 'VERSION'), 'utf8').trim(); } catch { } }
   RUNVER_CACHE.at = Date.now(); RUNVER_CACHE.ver = ver;

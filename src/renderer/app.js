@@ -1462,14 +1462,15 @@ function strataPanelHTML(d) {
     ? `Control ${v.controlRunning}→已装 ${v.controlInstalled}`
     : `Control ${v.controlInstalled || v.controlRunning || '—'}`;
   const verTxt = (engV || v.controlInstalled || v.controlRunning) ? `引擎 ${engV || '—'} · ${ctlTxt}` : '';
+  // 版本行放在更新区下面(不占头部)
+  const verDiv = verTxt ? `<div class="svc-sub" style="margin:2px 0 6px">${esc(verTxt)}</div>` : '';
   const head = `<div class="svc-head"><span class="svc-title">Strata</span>
     <span class="svc-sub">${esc((d.metrics && d.metrics.engine && d.metrics.engine.model) || '')}</span>
-    ${verTxt ? `<span class="svc-sub">${esc(verTxt)}</span>` : ''}
     <button class="btn btn-secondary" data-svc-start="strata">启动</button>
     <button class="btn btn-secondary" data-svc-stop="strata">停止</button></div>`;
   // 更新区只在 Windows 渲染;state 是全局会话状态(sessions:get 带回 platform)
   const upd = (state && state.platform === 'win32') ? strataUpdateHTML(d.update) : '';
-  if (!d.metrics || d.metrics.error) return head + upd + `<div class="svc-log">${esc((d.metrics && d.metrics.error) || '服务未运行')}</div>`;
+  if (!d.metrics || d.metrics.error) return head + upd + verDiv + `<div class="svc-log">${esc((d.metrics && d.metrics.error) || '服务未运行')}</div>`;
   const m = d.metrics, live = m.live || {}, hw = m.hardware || {}, eng = m.engine || {};
   const stateDiv = `<div class="svc-sub">${esc(live.state || '')}${live.phase ? ' · ' + esc(live.phase) : ''}${live.queued ? ' · 排队 ' + live.queued : ''}</div>`;
   const grid = `<div class="svc-grid">
@@ -1486,7 +1487,7 @@ function strataPanelHTML(d) {
   const table = reqs.length ? `<table class="svc-table"><thead><tr><th>时间</th><th>状态</th><th>Prompt</th><th>复用</th><th>输出</th><th>t/s</th><th>时长</th></tr></thead><tbody>
     ${reqs.map(r => `<tr><td>${fmtClock(r.time)}</td><td>${esc(r.finish || '')}</td><td>${r.prompt_tokens != null ? r.prompt_tokens : ''}</td><td>${r.reused != null ? r.reused : ''}</td><td>${r.output_tokens != null ? r.output_tokens : ''}</td><td>${r.decode_tok_s != null ? r.decode_tok_s.toFixed(1) : ''}</td><td>${r.duration_s != null ? r.duration_s.toFixed(1) + 's' : ''}</td></tr>`).join('')}
   </tbody></table>` : '';
-  return head + upd + stateDiv + grid + table + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
+  return head + upd + verDiv + stateDiv + grid + table + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
 function hindsightPanelHTML(d) {
