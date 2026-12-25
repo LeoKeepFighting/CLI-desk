@@ -1002,7 +1002,7 @@ ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => {
 ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); });
 ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if (q) q.nav(tabId, n); });
 ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); if (q) q.close(tabId); });
-// 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程 220ms 按帧插值，
+// 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程按帧插值（open 220ms / close 300ms），
 // 与 CSS panel-in/panel-out 同一条 cubic-bezier（ql-geometry.easeSwift）；新请求即取消旧插值。
 ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
   const q = ensureQlViews();
