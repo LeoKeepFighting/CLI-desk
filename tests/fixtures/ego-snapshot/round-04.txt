@@ -1,0 +1,49 @@
+=== EXAMPLE.COM again (h1 check) ===
+[p1 "Example Domain"]
+root
+  svg_root
+  paragraph
+    text "该域名仅用于文档示例，无需获得许可。这并非一项服务，请勿将其用于测试和监控目的。"
+  paragraph
+    text "This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes."
+  paragraph
+    text "هذا النطاق مُخصص للاستخدام في أمثلة التوثيق دون الحاجة إلى إذن. هذه ليست خدمة، يُرجى تجنب الاعتماد عليها لأغراض الاختبار والمراقبة."
+  paragraph
+    text "L’usage de ce domaine est réservé à des exemples de documentation, sans autorisation préalable. Il ne s’agit pas d’un service ; son utilisation à des fins de test ou de surveillance est à éviter."
+  paragraph
+    text "Данный домен предназначен для использования в примерах документации без необходимости получения предварительного разрешения. Это не сервис; не рекомендуется его использование для тестирования и мониторинга."
+  paragraph
+    text "Este dominio está destinado al uso en ejemplos de documentación sin necesidad de permiso. Esto no es un servicio; evitar utilizarlo para realizar pruebas o monitoreos."
+  anchor [ref=10, loc=href:https://iana.org/help/example-domains, url=https://iana.org/help/example-domains]
+    text "Learn more"
+
+=== includeActionMarks default ===
+[p1 "ReTest4"]
+root
+  button [ref=11, loc=role:button[name="Btn1"]]
+    text "Btn1"
+  button [ref=12, loc=role:button[name="Btn2"]]
+    text "Btn2"
+  textbox [ref=13, loc=css:input[name="f1"]]
+  heading
+    text "H1"
+  paragraph
+    text "para"
+
+=== includeActionMarks:true ===
+[p1 "ReTest4"]
+root
+  button [ref=11, loc=role:button[name="Btn1"]]
+    text "Btn1"
+  button [ref=12, loc=role:button[name="Btn2"]]
+    text "Btn2"
+  textbox [ref=13, loc=css:input[name="f1"]]
+  heading
+    text "H1"
+  paragraph
+    text "para"
+
+=== interactiveOnly:true ===
+ERR: TypeError: page.snapshot received unknown option: interactiveOnly. Expected: await page.snapshot({ scope?, root?, includeActionMarks?, includeStableLocator? })
+[1 "snapshot-re-sampling" ready: p1 "ReTest4"]
+

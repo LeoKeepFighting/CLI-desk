@@ -1,0 +1,9 @@
+p2 label: p2
+=== p2 first snapshot (counter scope test) ===
+[p2 "P2"]
+root
+  button [ref=1, loc=role:button[name="B"]]
+    text "B"
+
+[1 "snapshot-re-sampling" ready: p1 "T", p2 "P2"]
+

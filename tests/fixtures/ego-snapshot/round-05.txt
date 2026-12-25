@@ -1,0 +1,30 @@
+Error: page label not found: p2. Managed Pages in task space "snapshot-re-sampling": p1. task.page(label) only refers to an existing Page; create one with await task.newPage()
+    at [describeMissingPage] (file:///E:/Workstation/01-apps/CLI-desk/ego-lite/Application/0.6.5.39/[eval1]:20415:16)
+    at async file:///E:/Workstation/01-apps/CLI-desk/ego-lite/Application/0.6.5.39/[eval1]:21490:19
+    at async #resolve (file:///E:/Workstation/01-apps/CLI-desk/ego-lite/Application/0.6.5.39/[eval1]:21487:23)
+    at async Page.goto (file:///E:/Workstation/01-apps/CLI-desk/ego-lite/Application/0.6.5.39/[eval1]:20812:22)
+    at async file:///E:/Workstation/01-apps/CLI-desk/ego-lite/Application/0.6.5.39/[eval2]:13:1
+=== title-dedup test (title=T, h1=T, h1=U) ===
+[p1 "T"]
+root
+  heading
+    text "T"
+  heading
+    text "U"
+  button [ref=14, loc=role:button[name="B1"]]
+    text "B1"
+
+=== includeStableLocator:false ===
+[p1 "T"]
+root
+  heading
+    text "T"
+  heading
+    text "U"
+  button [ref=14]
+    text "B1"
+
+=== new page p2: ref counter scope ===
+[1 "snapshot-re-sampling" unknown (status not verified before exit, check listTaskSpaces())]
+
+ego's nodejs process exited with code 1.

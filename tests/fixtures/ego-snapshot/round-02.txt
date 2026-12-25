@@ -1,0 +1,44 @@
+=== FULL PAGE ===
+[p1 "ReTest"]
+root
+  heading
+    text "Heading One"
+  heading
+    text "Heading Two"
+  paragraph
+    text "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL"
+  button [ref=2, loc=role:button[name="Click me"]]
+    text "Click me"
+  form
+    textbox [ref=3, loc=css:input[name="q"]]
+      text "Search"
+    combobox [ref=4, loc=css:select[name="s"]]
+      text "opt"
+    textbox [ref=5, loc=css:textarea[name="ta"]]
+      text "ta text"
+  table
+    table_row
+      table_cell
+        text "cell1"
+      table_cell
+        text "cell2"
+  unordered_list
+    list_item
+      text "item a"
+    list_item
+      text "item b"
+  iframe [ref=6, url=about:srcdoc]
+    root
+      heading
+        text "inner"
+      paragraph
+        text "inner para"
+  svg_root
+  canvas
+  anchor [ref=7, loc=href:https://example.org/, url=https://example.org/]
+    text "link text"
+
+=== SUBTREE no-root (expect validation error) ===
+ERR: TypeError: page.snapshot subtree scope requires root to be a snapshot ref such as @21 or a unique locator. Expected: await page.snapshot({ scope?, root?, includeActionMarks?, includeStableLocator? })
+[1 "snapshot-re-sampling" ready: p1 "ReTest"]
+
