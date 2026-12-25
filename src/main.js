@@ -1453,13 +1453,22 @@ async function qlStrataTranslate(model, arr) {
   return parsed.map(String);
 }
 const qlTranslating = new Set(); // 同页翻译去重:进行中拒重复发起(双管道并发会错位写回)
-ipcMain.handle('ql:view-translate', async (_e, { tabId, to }) => {
+const qlTransGen = new Map(); // tabId→翻译代际:中断/恢复时加代,旧循环下一批检查即退出(用户验收:翻译可中断)
+ipcMain.handle('ql:view-translate', async (_e, { tabId, to, abort }) => {
   const q = ensureQlViews(); if (!q) return { ok: false, error: 'view 不可用' };
   const v = q._views.get(tabId); if (!v) return { ok: false, error: 'view 不可用' };
   const wc = v.webContents;
-  if (!to) { try { wc.reload(); } catch { } return { ok: true }; } // 恢复原文:重载即清
-  if (qlTranslating.has(tabId)) return { ok: false, error: '正在翻译中,请稍候' };
+  const bumpGen = () => { const g = (qlTransGen.get(tabId) || 0) + 1; qlTransGen.set(tabId, g); return g; };
+  if (abort) { bumpGen(); qlTranslating.delete(tabId); return { ok: true, aborted: true }; } // 中断:代际作废在飞循环
+  if (!to) { // 恢复原文:先作废在飞翻译再重载清注入
+    if (qlTranslating.has(tabId)) bumpGen();
+    if (wc.isDestroyed() || wc.isCrashed()) return { ok: false, error: '页面已失效，请关掉标签重开' };
+    try { wc.reload(); } catch (e) { return { ok: false, error: '重载失败:' + String((e && e.message) || e) }; }
+    return { ok: true };
+  }
+  if (qlTranslating.has(tabId)) return { ok: false, error: '正在翻译中,再点「译」可中断' };
   qlTranslating.add(tabId);
+  const myGen = bumpGen();
   try {
     const ex = JSON.parse((await wc.executeJavaScript(QL_EXTRACT_JS)) || '{}');
     const texts = Array.isArray(ex.texts) ? ex.texts : [];
@@ -1475,14 +1484,18 @@ ipcMain.handle('ql:view-translate', async (_e, { tabId, to }) => {
       if (!arr) { failed += ch.length; return; }
       const map = {};
       ch.forEach((x, k) => { map[x.gi] = arr[k]; }); // 全局节点序号 → 译文(按批内位置对齐)
+      if (qlTransGen.get(tabId) !== myGen) return; // 已中断:本批不再写回
       try {
         const n = parseInt(await wc.executeJavaScript(qlApplyJs(map, ex.gen)), 10);
         applied += Number.isFinite(n) ? n : 0;
       } catch { }
     };
+    let aborted = false;
     for (let i = 0; i < chunks.length; i += 2) { // 服务端串行,并发 2 只是排队重叠
+      if (qlTransGen.get(tabId) !== myGen) { aborted = true; break; } // 已中断:停止后续批次
       await Promise.all(chunks.slice(i, i + 2).map(runChunk));
     }
+    if (aborted) return { ok: true, aborted: true, count: applied };
     if (!applied) return { ok: false, error: failed ? '翻译失败:Strata 未响应(可在面板启动 Strata 后重试)' : '没有可翻译的内容' };
     return { ok: true, count: applied, failed };
   } catch (err) {

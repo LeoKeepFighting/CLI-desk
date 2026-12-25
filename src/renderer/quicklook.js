@@ -220,7 +220,7 @@ function qlShowView(it) {
       <span class="pv-zoom" data-w="zoomReset" title="重置为 100%" style="cursor:pointer">${qlZoomPct(it.zoom)}</span>
       <button class="pv-btn" data-w="zoomIn" title="放大">${icon('plus', 15, 2)}</button>
       <span class="pv-sep"></span>
-      <button class="pv-btn${it.translated ? ' on' : ''}" data-w="translate" title="${it.translated ? '恢复原文' : '翻译成中文'}">译</button>
+      <button class="pv-btn${it.translated || it.translating ? ' on' : ''}" data-w="translate" title="${it.translating ? '翻译中…点击中断' : it.translated ? '恢复原文' : '翻译成中文'}">${it.translating ? '<span class="spin sm"></span>译' : '译'}</button>
       <span class="pv-sep"></span>
       <button class="pv-btn" data-w="copy" title="复制链接">${icon('copy', 15)}</button>`;
   ui.toolbar.innerHTML = '';
@@ -235,19 +235,38 @@ function qlShowView(it) {
       return;
     }
     if (act === 'translate') {
+      // 用户验收第三轮:翻译可中断 + 按钮忙碌态如实 + 恢复原文加固
+      const setBtn = (on, title, busy) => {
+        const el = ui.actions.querySelector('[data-w="translate"]'); if (!el) return;
+        el.classList.toggle('on', on); el.title = title;
+        el.innerHTML = busy ? '<span class="spin sm"></span>译' : '译';
+      };
+      if (it.translating) { // 翻译中再点 = 中断(已译部分保留在页面上)
+        it.translating = false;
+        try { await api.qlViewTranslate({ tabId: it.id, abort: true }); } catch { }
+        setBtn(false, '翻译成中文', false);
+        toast('已中断翻译(已译部分保留,再点「译」可继续)');
+        return;
+      }
       const to = !it.translated;
-      if (to) toast('正在翻译成中文…(Strata 本地模型,逐段生效)');
       let r;
+      if (to) {
+        it.translating = true;
+        setBtn(true, '翻译中…点击中断', true);
+        toast('正在翻译成中文…(Strata 本地模型,逐段生效;再点「译」可中断)');
+      }
       try { r = await api.qlViewTranslate({ tabId: it.id, to }); }
       catch (e) { r = { ok: false, error: String((e && e.message) || e) }; } // invoke 拒绝也不静默(此前"没反应"的可能形态之一)
+      it.translating = false;
+      if (r && r.ok && r.aborted) { setBtn(false, '翻译成中文', false); toast('已中断翻译'); return; } // 中断与本次请求返回竞态
       if (r && r.ok) {
         it.translated = to;
-        const b = ui.actions.querySelector('[data-w="translate"]');
-        if (b) { b.classList.toggle('on', to); b.title = to ? '恢复原文' : '翻译成中文'; }
+        setBtn(to, to ? '恢复原文' : '翻译成中文', false);
         if (!to) toast('已恢复原文(页面重载)');
         else if (!r.count) toast('该页没有需要翻译的内容');
         else toast(`已翻译成中文(${r.count} 段${r.failed ? ',' + r.failed + ' 段失败' : ''})`);
       } else {
+        setBtn(it.translated, it.translated ? '恢复原文' : '翻译成中文', false); // 失败时按钮回真实态,不留忙碌假象
         toast('翻译失败:' + ((r && r.error) || '未知错误'));
       }
     }
@@ -541,7 +560,15 @@ api.onQlEvent(ev => {
     const hadError = !!it.error;
     it.loading = false; it.url = ev.url || it.url; if (ev.title) it.title = ev.title; it.error = null;
     qlRenderTabs();
-    if (ql.activeId === it.id && panel.open) { if (hadError) qlShowView(it); else qlSyncPanelHead(it); }
+    if (ql.activeId === it.id && panel.open) {
+      if (hadError) qlShowView(it);
+      else {
+        // 用户验收:恢复原文重载后不得残留"正在内嵌打开…"占位(view 浮在占位上方正常遮着,异常路径兜底清掉)
+        const miss = document.querySelector('#side-panel .pv-miss');
+        if (miss && !it.loading && !it.error) miss.remove();
+        qlSyncPanelHead(it);
+      }
+    }
   } else if (ev.type === 'view-failed') {
     const it = ql.items.find(i => i.id === ev.tabId);
     if (!it) return;
