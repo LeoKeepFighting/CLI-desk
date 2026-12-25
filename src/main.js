@@ -1088,13 +1088,24 @@ ipcMain.on('ql-ctl-action', (e, payload) => {
     pushQlCtlState(tabId);
     if (win) { try { win.webContents.focus(); } catch { } } // 归还：焦点回终端
   } else if (action === 'stopTask') {
-    // 停止任务 = 控制面结束任务（用户验收反馈③：不再向绑定终端发 Ctrl+C——任务绑到会话
-    // 终端时会清空用户输入/打断会话，且旧实现发完 Ctrl+C 任务状态也没结束）。
+    // 停止任务 = 彻底取消任务（用户验收迭代定稿：接管/归还保留，暂停方案撤回；
+    // 更早的 Ctrl+C 路径已废——它会清用户输入窗）。确认弹窗防误点。
     // finishTask(无 keep)：agent 页销毁、用户页释放（挂接页交还用户）；之后 agent 命令得
     // "任务已结束"。效应处理与 ql-bridge-cmds applyEffects 同形（finish 已验证路径），
     // 并补齐 ql:view-close 的 cdp/snap 清理（幂等）。
     const st = ctl.ctlStatus(tabId);
     if (st && st.taskId) {
+      const t = ctl.getTask(st.taskId);
+      const { response } = dialog.showMessageBoxSync(win, {
+        type: 'question',
+        buttons: ['取消', '停止任务'],
+        defaultId: 0,
+        cancelId: 0,
+        title: '停止任务',
+        message: `停止任务「${t ? t.name : ''}」？`,
+        detail: 'agent 打开的页面将被彻底关闭；你交给 agent 的页面会交还给你。聊天和终端不受影响。',
+      });
+      if (response !== 1) return; // 取消/关闭弹窗：什么都不做
       const r = ctl.finishTask(st.taskId, []);
       if (r.ok) {
         for (const e of r.effects) {
