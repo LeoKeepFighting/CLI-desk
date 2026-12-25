@@ -233,6 +233,9 @@
       if (!wsIntent) return;
       opened = false;
       const w = new WebSocket(`ws://${location.host}/ws?termId=${encodeURIComponent(termId)}&k=${encodeURIComponent(getToken())}`);
+      // 浏览器默认 binaryType='blob'：e.data 是 Blob，TextDecoder.decode(Blob) 读不出来，
+      // 二进制帧（回放+实时）会全部丢失、终端永远空白（Task 9 验收实锤）。必须显式 arraybuffer。
+      w.binaryType = 'arraybuffer';
       ws = w;
       w.onopen = () => {
         opened = true; refused = 0;
