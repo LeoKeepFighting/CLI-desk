@@ -97,7 +97,9 @@ function build() {
   el.confirmTxt.textContent = '确认停止任务?';
   el.confirmTxt.setAttribute('style', st({ opacity: '0.92', 'margin-right': 'auto' }));
   el.okBtn = mkBtn('停止', { background: '#e5484d' }); // 危险色：不可逆操作
-  el.cancelBtn = mkBtn('取消', {});
+  // 取消与正常态「停止任务」同槽同宽(72px)：变形时 停止 落在 接管 的原位、
+  // 取消 落在 停止任务 的原位，两态按钮位置一致不跳(用户验收第四轮)
+  el.cancelBtn = mkBtn('取消', { width: '72px' });
   el.cancelBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); setConfirming(false); });
   el.okBtn.addEventListener('click', e => {
     e.preventDefault(); e.stopPropagation();
