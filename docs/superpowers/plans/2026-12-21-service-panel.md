@@ -18,7 +18,7 @@
 - Strata 启动命令(去掉 --open):
   `C:\Users\LeoD\AppData\Local\Strata\terminal\current\python\python.exe`
   `C:\Users\LeoD\AppData\Local\Strata\terminal\current\serve\server.py --engine strata --config E:\Strata\install\strata-qwen4-35b-a3b-ud-q4_k_xl.json --port 8080`
-- Hindsight 启动:`cmd.exe /c "call env.bat && .venv\Scripts\hindsight-api.exe >> logs\server.log 2>&1"`,cwd `E:\Project\01-apps\hindsight`。
+- Hindsight 启动:`cmd.exe /c "call env.bat && .venv\Scripts\hindsight-api.exe >> logs\server.log 2>&1"`,cwd `E:\Workstation\01-apps\hindsight`。
 - 就绪判定:Strata `/health` 的 `loaded === true`;Hindsight `/health` 的 `status === 'healthy'`。
 - UI 文案全中文,风格跟随现有界面。
 - 不修改 Strata/Hindsight 自身文件;`start-clidesk.vbs` 只删 hindsight 预起那行。
@@ -182,7 +182,7 @@ win.on('close', e => {
 **Files:**
 - Modify: `start-clidesk.vbs`
 
-- [ ] **Step 1: vbs 删掉 hindsight 预起那行**(第 5 行 `sh.Run "cmd /c E:\Project\01-apps\hindsight\start-hindsight.bat", 0, True`),只留启动 CLI-desk。
+- [ ] **Step 1: vbs 删掉 hindsight 预起那行**(第 5 行 `sh.Run "cmd /c E:\Workstation\01-apps\hindsight\start-hindsight.bat", 0, True`),只留启动 CLI-desk。
 - [ ] **Step 2: 端到端(服务全停)** — 手动停掉两服务(taskkill),双击 vbs 启动 CLI-desk:侧边栏黄点"启动中"→ 新建/恢复禁用 → Strata 就绪后 Hindsight 自动起 → 绿点、门禁解除。全程无新窗口弹出。
 - [ ] **Step 3: 端到端(停止与守卫)** — 面板停止 Strata → 提示先关会话(开着一个会话时);关会话后再停 → 两服务都停、门禁重新生效;X 关闭 → 弹窗选"停止引擎并关闭" → 应用退出、无残留进程(tasklist 查 server.py/hindsight-api)。
 - [ ] **Step 4: 端到端(旧方式收养)** — 用旧 bat 手动起 Strata,再开 CLI-desk:不重复启动,面板绿点;面板停止按钮能杀外部进程。

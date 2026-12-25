@@ -209,7 +209,7 @@ function themeArgs(dir) {
   settings.hooks = {
     SessionStart: [
       // 路径用正斜杠+引号：钩子命令经 sh 系 shell 执行，裸反斜杠会被当转义吃掉（2026-12-22 实测）
-      { hooks: [{ type: 'command', command: 'node "E:/Project/02-scripts/cli-desk-resume-continue.mjs"', timeout: 10 }] },
+      { hooks: [{ type: 'command', command: 'node "E:/Workstation/05-scripts/cli-desk-resume-continue.mjs"', timeout: 10 }] },
     ],
   };
   try {
@@ -312,8 +312,8 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
 // 范围控制：只有渲染进程开机自动恢复的"重启前活跃会话"才带 autoContinue 标志
 // （用户手动点开的会话不注入，2026-12-22 用户报过误注入其他会话）。
 // marker 用轮询等：渲染进程恢复可能比重启脚本写 marker 更早，一次性检查会漏。
-const RESTART_MARKER = 'E:\\Project\\02-scripts\\cli-desk-restart.marker';
-const AC_DBG = 'E:\\Project\\04-temp\\auto-continue.log';
+const RESTART_MARKER = 'E:\\Workstation\\06-data\\cli-desk-restart.marker';
+const AC_DBG = 'E:\\Workstation\\99-temp\\auto-continue.log';
 function acDbg(m) { try { fs.appendFileSync(AC_DBG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch { } }
 function scheduleAutoContinue(t) {
   const MSG = '[cli-desk 自动续接] 系统重启完成，请继续重启前被中断的任务（见 SessionStart 钩子上下文与转录末尾）；完成后用中文简短汇报。';
@@ -905,7 +905,7 @@ ipcMain.handle('link:openInEgo', (_e, url) => openUrl(url, 'ego'));
 // 跟随由助手自己完成：它每 4ms 看一次本窗口的客户区，按锚点（离右 / 上 / 下边的距离 + 宽度）摆放。
 // 用户自己原来的 ego 窗口一律不碰。
 // ego lite 的安装位置，按顺序找：
-// ① 本项目内置的 ego-lite 目录（推荐：浏览器本体放 E:\Project\01-apps\CLI-desk\ego-lite）
+// ① 本项目内置的 ego-lite 目录（推荐：浏览器本体放 E:\Workstation\01-apps\CLI-desk\ego-lite）
 // ② 系统默认安装位置（所有用户 Program Files / 当前用户 AppData）
 const EGO_DIRS = [
   path.join(__dirname, '..', 'ego-lite'),
@@ -966,7 +966,7 @@ const hostHwnd = () => win.getNativeWindowHandle().readBigUInt64LE(0).toString()
 const physical = n => Math.round(n * screen.getDisplayMatching(win.getBounds()).scaleFactor * win.webContents.getZoomFactor());
 
 // 速览窗诊断日志：排查认领/显示/z 序问题用，渲染进程经 ql:diag 共用这一个文件
-const QL_DIAG = 'E:\\Project\\04-temp\\ql-diag.log';
+const QL_DIAG = 'E:\\Workstation\\99-temp\\ql-diag.log';
 function qlDiag(msg) {
   try {
     const st = fs.existsSync(QL_DIAG) ? fs.statSync(QL_DIAG) : null;

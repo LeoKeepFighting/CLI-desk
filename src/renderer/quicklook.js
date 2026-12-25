@@ -10,7 +10,7 @@
 
 const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false };
 let qlOpening = 0; // 正在等待 ego 开窗的标签数：认领自动激活要避开这段时间，否则会把刚开的标签顶掉藏起来
-const qlDiag = m => api.qlDiag(m); // 诊断日志（E:\Project\04-temp\ql-diag.log）
+const qlDiag = m => api.qlDiag(m); // 诊断日志（E:\Workstation\99-temp\ql-diag.log）
 const QL_MAX_WEB = 8;
 const QL_RECENT_FILES = 5;
 const QL_HOME = 'https://www.bing.com/';
