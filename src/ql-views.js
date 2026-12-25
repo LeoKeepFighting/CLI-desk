@@ -7,14 +7,12 @@ const PARTITION = 'persist:ql-web';
 
 function createQlViews({ win, emit }) {
   const _views = new Map();
-  const _hosts = new Map(); // tabId -> 父窗口（速览悬浮窗模式跨窗迁移用；view 单父约束）
 
   function open(tabId, url) {
     if (_views.has(tabId)) close(tabId);
     // 桥 preload（计划② Task 5）：所有 view 挂；无任务页面 main 应 show=false，preload 静默不注入
     const view = new WebContentsView({ webPreferences: { partition: PARTITION, preload: path.join(__dirname, 'ql-bridge-preload.js') } });
     _views.set(tabId, view);
-    _hosts.set(tabId, win);
     win.contentView.addChildView(view);
     const wc = view.webContents;
     // window.open / target=_blank：不弹独立窗口，转渲染进程开新标签（deny 默认行为）
@@ -67,28 +65,8 @@ function createQlViews({ win, emit }) {
     const v = _views.get(tabId);
     if (!v) return;
     _views.delete(tabId); // 先出表：迟到事件经表查询不再 emit
-    _hosts.delete(tabId);
     try { win.contentView.removeChildView(v); } catch { }
     try { v.webContents.close(); } catch { }
-  }
-
-  // 跨窗迁移（速览悬浮窗）：remove+add 换父窗口，webContents 不重载、页面状态不丢。
-  // 失败回滚原父并返回 false，调用方降级回窗内停靠。
-  function reparent(tabId, toWin) {
-    const v = _views.get(tabId);
-    if (!v) return false;
-    const from = _hosts.get(tabId) || win;
-    if (from === toWin) return true;
-    try { from.contentView.removeChildView(v); } catch { }
-    try {
-      toWin.contentView.addChildView(v);
-      _hosts.set(tabId, toWin);
-      return true;
-    } catch {
-      try { from.contentView.addChildView(v); } catch { }
-      _hosts.set(tabId, from);
-      return false;
-    }
   }
 
   function nav(tabId, n) {
@@ -109,7 +87,7 @@ function createQlViews({ win, emit }) {
 
   function has(tabId) { return _views.has(tabId); }
 
-  return { open, setBounds, setVisible, close, nav, getURL, has, reparent, _views };
+  return { open, setBounds, setVisible, close, nav, getURL, has, _views };
 }
 
 module.exports = { createQlViews };
