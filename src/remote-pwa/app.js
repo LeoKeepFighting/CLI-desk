@@ -209,6 +209,31 @@
     term.loadAddon(fitAddon);
     term.open(host);
     try { fitAddon.fit(); } catch (e) { }
+
+    // 触摸滚动（验收#2）：xterm 不支持触摸手势滚动，单指竖划 = 滚动历史。
+    // preventDefault 拦 iOS 页面回弹与合成鼠标事件；代价是手机端触摸选中失效（选中阅读在桌面做）。
+    let tY = null, tAcc = 0;
+    const rowH = () => {
+      const r = host.querySelector('.xterm-rows > div');
+      const h = r ? r.getBoundingClientRect().height : 0;
+      return h > 4 ? h : 16;
+    };
+    host.addEventListener('touchstart', e => {
+      if (e.touches.length === 1) { tY = e.touches[0].clientY; tAcc = 0; }
+    }, { passive: true });
+    host.addEventListener('touchmove', e => {
+      if (tY == null || e.touches.length !== 1) return;
+      const y = e.touches[0].clientY;
+      tAcc += tY - y; // 手指上移为正 → scrollLines 正值（朝更新的内容）
+      tY = y;
+      const h = rowH();
+      const lines = Math.trunc(tAcc / h);
+      if (lines !== 0) { tAcc -= lines * h; if (term) term.scrollLines(lines); }
+      e.preventDefault();
+    }, { passive: false });
+    const endTouch = () => { tY = null; tAcc = 0; };
+    host.addEventListener('touchend', endTouch);
+    host.addEventListener('touchcancel', endTouch);
     rzHandler = () => {
       if (rzTimer) clearTimeout(rzTimer);
       rzTimer = setTimeout(() => { rzTimer = null; if (fitAddon && term) try { fitAddon.fit(); } catch (e) { } }, 200);

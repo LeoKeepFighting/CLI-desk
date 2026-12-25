@@ -84,7 +84,7 @@ body {
 .detail-cwd { padding: 6px 14px; color: #768390; font-size: 12px; flex: none;
   font-family: ui-monospace, Menlo, Consolas, monospace;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.term-host { flex: 1; min-height: 0; padding: 0 4px; overflow: hidden; }
+.term-host { flex: 1; min-height: 0; padding: 0 4px; overflow: hidden; touch-action: none; -webkit-touch-callout: none; }
 .term-host .xterm { height: 100%; }
 .inputbar {
   display: flex; gap: 8px; flex: none;
