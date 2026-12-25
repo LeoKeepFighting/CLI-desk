@@ -742,9 +742,7 @@ body.col-resizing iframe { pointer-events: none; }
 .ql-bg-item:hover { background: var(--hover); }
 .ql-bg-item svg { color: var(--clay); flex-shrink: 0; }
 .ql-bg-item .pv-tab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ql-bg-restore { margin-left: auto; flex-shrink: 0; font-size: 11px; color: var(--text-3); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface-2); }
-.ql-bg-item:hover .ql-bg-restore { color: var(--text-1); }
-.ql-bg-kill { margin-left: 6px; flex-shrink: 0; font-size: 11px; color: var(--text-3); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface-2); }
+.ql-bg-kill { margin-left: auto; flex-shrink: 0; font-size: 11px; color: var(--text-3); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface-2); }
 .ql-bg-kill:hover { color: #e5534b; border-color: #e5534b; }
 /* 标签右键菜单（用户验收③）：关闭=真销毁 / 交给 agent=挂到存活任务 */
 #ql-ctx-menu { position: fixed; display: none; z-index: 2000; min-width: 136px; background: var(--surface-3); border-radius: 10px; box-shadow: var(--shadow-popover); padding: 5px; }
