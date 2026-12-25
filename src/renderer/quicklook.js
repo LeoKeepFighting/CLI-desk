@@ -48,8 +48,8 @@ function qlActivate(it) {
     if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false });
   }
   ql.activeId = it.id;
-  // 悬浮窗随活动标签走：切到网页 tab 换迁目标；切到非网页（文件预览/开始页）退悬浮窗回窗内停靠
-  if (api.qlFlyoutReport) api.qlFlyoutReport({ open: isWebTab(it), web: isWebTab(it) ? 'web' : '', tabId: it.id, panelW: parseInt(getComputedStyle($('#side-panel')).width) || 480 });
+  // 悬浮窗随活动标签走：网页 tab 迁 view；开始页外壳自画；文件预览退悬浮窗回窗内停靠
+  if (api.qlFlyoutReport) api.qlFlyoutReport({ open: isWebTab(it) || it.kind === 'start', web: isWebTab(it) ? 'web' : it.kind === 'start' ? 'start' : '', tabId: it.id, panelW: parseInt(getComputedStyle($('#side-panel')).width) || 480, theme: document.documentElement.getAttribute('data-theme') || 'light' });
   if (isWebTab(it)) qlShowView(it);
   else if (it.kind === 'start') qlShowStart(it);
   else if (it.r.kind === 'image') openImagePreview(it.tab, it.r, it.text, it.row);
@@ -282,8 +282,8 @@ function qlShowView(it) {
   }
   qlApplyFlyoutHidden();
   qlFlyoutSnap();
-  // 报告面板状态：主进程据此决定是否起悬浮窗（窗口化 + 网页 + 非最大化）
-  if (api.qlFlyoutReport) api.qlFlyoutReport({ open: true, web: 'web', tabId: it.id, panelW: parseInt(getComputedStyle($('#side-panel')).width) || 480 });
+  // 报告面板状态：主进程据此决定是否起悬浮窗（窗口化 + 网页/开始页 + 非最大化）
+  if (api.qlFlyoutReport) api.qlFlyoutReport({ open: true, web: 'web', tabId: it.id, panelW: parseInt(getComputedStyle($('#side-panel')).width) || 480, theme: document.documentElement.getAttribute('data-theme') || 'light' });
 }
 function qlSyncPanelHead(it, ui) {
   const n = (ui && ui.name) || document.querySelector('#side-panel .pv-name');
@@ -563,6 +563,10 @@ function qlFlyoutSnap() {
     tabs: ql.items.map(x => ({ id: x.id, title: qlTitle(x), active: x.id === ql.activeId, agent: !!x.agent, loading: !!x.loading, icon: qlIcon(x) })),
     zoom: it ? qlZoomPct(it.zoom) : '100%',
     theme: document.documentElement.getAttribute('data-theme') || 'light',
+    // 开始页镜像数据（悬浮窗外壳自绘输入框+最近列表，交互回传主渲染进程）
+    startActive: !!(it && it.kind === 'start'),
+    files: state.config.qlRecentFiles || [],
+    urls: state.config.qlRecent || [],
   });
 }
 api.onFlyoutState(s => {
@@ -589,6 +593,15 @@ api.onFlyoutCmd(c => {
   if (c.w) q('[data-w="' + c.w + '"]')?.click();
   else if (c.tab) q('[data-ql="' + c.tab + '"]')?.click();
   else if (c.x) q('[data-qlx="' + c.x + '"]')?.click();
+  // 开始页镜像交互：输入框回车/最近项/打开浏览器 → 转发隐藏 DOM 既有 handler
+  else if (c.startText != null) {
+    const inp = q('.ql-input');
+    if (inp) { inp.value = String(c.startText); inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); }
+  } else if (c.startPick) {
+    const attr = c.startPick.kind === 'file' ? 'data-file' : 'data-url';
+    const btn = [...document.querySelectorAll('#side-panel [' + attr + ']')].find(el => el.getAttribute(attr) === c.startPick.v);
+    if (btn) btn.click();
+  } else if (c.startBrowser) q('[data-start="browser"]')?.click();
 });
 api.onFlyoutReeval(() => { const it = qlActive(); if (panel.open && it && isWebTab(it)) qlShowView(it); }); // 取消最大化：重报告 → 主进程起悬浮窗（面板已关则不动）
 

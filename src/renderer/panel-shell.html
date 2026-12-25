@@ -8,24 +8,25 @@
 <link rel="stylesheet" href="style.css">
 <style>
   html, body { background: transparent; margin: 0; height: 100%; overflow: hidden; }
+  /* 不透明窗：卡片=整窗（无留边阴影，方角由 Win11 系统圆角兜底）；底色与窗口 backgroundColor 同值 */
   #shell {
-    position: absolute; top: 12px; left: 12px; right: 12px; bottom: 12px;
+    position: absolute; top: 0; left: 0; right: 0; bottom: 0;
     display: flex; flex-direction: column; overflow: hidden;
-    background: var(--surface-2); border-radius: var(--radius-xl); box-shadow: var(--shadow-card);
+    background: var(--surface-2);
   }
   #shell-tabs { height: 40px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 8px; overflow-x: auto; overflow-y: hidden; }
   #shell-head { height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 2px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--border); }
-  #shell-body { flex: 1; }
+  #shell-body { flex: 1; position: relative; }
+  #shell-start { position: absolute; inset: 0; overflow: auto; }
   .pv-tab { flex-shrink: 0; }
-  /* 左缘拖拽调宽（用户验收：悬浮窗要能向右拖大）：左拖加宽、右拖收窄 */
-  #shell-resizer { position: absolute; left: 0; top: 0; bottom: 0; width: 10px; cursor: col-resize; z-index: 5; }
-  #shell-resizer::after { content: ''; position: absolute; top: 30%; bottom: 30%; left: 4px; width: 2px; border-radius: 2px; background: transparent; transition: background .15s; }
+  /* 右缘拖拽调宽（用户验收第七轮）：右拖放大、左拖收窄 */
+  #shell-resizer { position: absolute; right: 0; top: 0; bottom: 0; width: 10px; cursor: col-resize; z-index: 5; }
+  #shell-resizer::after { content: ''; position: absolute; top: 30%; bottom: 30%; right: 4px; width: 2px; border-radius: 2px; background: transparent; transition: background .15s; }
   #shell-resizer:hover::after { background: var(--clay, #c96442); }
 </style>
 </head>
 <body>
 <div id="shell">
-  <div id="shell-resizer" title="拖动调整宽度"></div>
   <div id="shell-tabs"></div>
   <div id="shell-head">
     <button class="pv-btn" data-w="back" title="后退"><span data-icon="back" data-size="16" data-stroke="2"></span></button>
@@ -40,7 +41,10 @@
     <span class="pv-sep"></span>
     <button class="pv-btn" data-w="copy" title="复制链接"><span data-icon="copy" data-size="15"></span></button>
   </div>
-  <div id="shell-body"></div>
+  <div id="shell-body">
+    <div id="shell-start" class="hidden"></div>
+  </div>
+  <div id="shell-resizer" title="拖动调整宽度"></div>
 </div>
 <script src="icons.js"></script>
 <script src="flyout-shell.js"></script>

@@ -5,6 +5,30 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 hydrateIcons(); // 首栏静态 data-icon 占位
 
+let lastStartKey = ''; // 开始页数据未变不重建：保输入框焦点/已输内容
+
+function renderStart(s) {
+  const box = $('#shell-start');
+  if (!s.startActive) { box.classList.add('hidden'); box.innerHTML = ''; lastStartKey = ''; return; }
+  const key = JSON.stringify([s.files, s.urls]);
+  if (key === lastStartKey) return;
+  lastStartKey = key;
+  const files = s.files || [], urls = s.urls || [];
+  const item = (attr, val, ic, label, sub) =>
+    `<button class="ql-recent-item" ${attr}="${esc(val)}" title="${esc(val)}">${icon(ic, 14)}<span>${esc(label)}</span>${sub ? `<em>${esc(sub)}</em>` : ''}</button>`;
+  box.innerHTML = `<div class="ql-start">
+    <div class="ql-start-title">${icon('panelRight', 22)}<span>速览窗</span></div>
+    <input class="text-input ql-input" placeholder="输入网址、搜索内容，或粘贴文件路径" spellcheck="false">
+    <div class="ql-actions"><button class="btn btn-secondary" data-startbrowser="1">${icon('globe', 15)}打开浏览器</button></div>
+    <div class="ql-section"><div class="ql-recent-head">最近打开的文件</div>
+      <div class="ql-recent">${files.length ? files.map(f => item('data-file', f.path, 'fileText', baseName(f.path))) : '<div class="ql-empty">还没有。在会话里点文件名，或者把文件路径粘贴到上面的输入框</div>'}</div></div>
+    <div class="ql-section"><div class="ql-recent-head">最近打开的网页</div>
+      <div class="ql-recent">${urls.length ? urls.map(u => item('data-url', u, 'globe', u.replace(/^https?:\/\//, ''))) : '<div class="ql-empty">还没有</div>'}</div></div>
+  </div>`;
+  hydrateIcons(box);
+}
+function baseName(p) { const s = String(p || ''); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return i >= 0 ? s.slice(i + 1) : s; }
+
 window.flyout.onSnap(snap => {
   const s = snap || {};
   document.documentElement.setAttribute('data-theme', s.theme || 'light');
@@ -15,7 +39,20 @@ window.flyout.onSnap(snap => {
     </div>`).join('');
   const z = $('#shell-head .pv-zoom');
   if (z) z.textContent = s.zoom || '100%';
+  renderStart(s);
   hydrateIcons($('#shell-tabs'));
+});
+
+// 开始页交互回传：输入框回车 / 最近项 / 打开浏览器
+$('#shell-start').addEventListener('keydown', e => {
+  if (e.target.classList.contains('ql-input') && e.key === 'Enter') window.flyout.sendCmd({ startText: e.target.value });
+});
+$('#shell-start').addEventListener('click', e => {
+  const f = e.target.closest('[data-file]');
+  if (f) { window.flyout.sendCmd({ startPick: { kind: 'file', v: f.dataset.file } }); return; }
+  const u = e.target.closest('[data-url]');
+  if (u) { window.flyout.sendCmd({ startPick: { kind: 'url', v: u.dataset.url } }); return; }
+  if (e.target.closest('[data-startbrowser]')) window.flyout.sendCmd({ startBrowser: 1 });
 });
 
 $('#shell-tabs').addEventListener('click', e => {

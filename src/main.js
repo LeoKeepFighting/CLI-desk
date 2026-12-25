@@ -1359,17 +1359,23 @@ function ensureQlFlyout() {
 }
 ipcMain.on('ql:flyout-report', (_e, rep) => {
   const f = ensureQlFlyout();
-  const want = !!(rep && rep.open && rep.web === 'web' && win && !win.isDestroyed() && !win.isMaximized());
+  // web=迁 view 悬浮；start=外壳画开始页（无 view）；其余（文件预览）窗内停靠
+  const kind = rep && (rep.web === 'web' || rep.web === 'start') ? rep.web : null;
+  const want = !!(rep && rep.open && kind && win && !win.isDestroyed() && !win.isMaximized());
   if (qlAnimDriver) qlAnimDriver.stop(); // 迁父前停插值，防旧 rect 覆盖悬浮窗 bounds
   if (want) {
-    const ok = f.enter(String(rep.tabId), rep.panelW);
+    const ok = f.enter(String(rep.tabId), rep.panelW, kind, rep.theme);
     try { win.webContents.send('ql:flyout-state', { active: ok, tabId: String(rep.tabId) }); } catch { }
   } else if (f.isActive()) {
     f.exit();
     try { win.webContents.send('ql:flyout-state', { active: false }); } catch { }
   }
 });
-ipcMain.on('ql:flyout-snap', (_e, snap) => { const s = qlFlyout && qlFlyout.shell(); if (s && !s.isDestroyed()) { try { s.webContents.send('flyout-snap', snap); } catch { } } });
+ipcMain.on('ql:flyout-snap', (_e, snap) => {
+  const f = qlFlyout; const s = f && f.shell();
+  if (f && snap && snap.theme) f.setTheme(snap.theme); // 不透明窗底色随主题
+  if (s && !s.isDestroyed()) { try { s.webContents.send('flyout-snap', snap); } catch { } }
+});
 ipcMain.on('ql:flyout-cmd', (_e, cmd) => {
   // rw=外壳左缘拖拽调宽（主进程自己消化）；其余命令转发主渲染进程合成点击
   if (cmd && typeof cmd.rw === 'number' && qlFlyout) qlFlyout.resizeBy(cmd.rw);
