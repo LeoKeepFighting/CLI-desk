@@ -239,3 +239,35 @@ test('ctlStatus：带 origin（渲染进程区分 agent 页/挂接页）', () =>
   assert.strictEqual(c.ctlStatus('a1').origin, 'agent');
   assert.strictEqual(c.ctlStatus('q1').origin, 'user');
 });
+test('inheritPage：任务内页 window.open 新页 → 继承任务与来源页 origin（agent 页）', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('T', 'term');
+  c.attachPage(taskId, 'a1', 'agent');
+  const r = c.inheritPage('a1', 'a2');
+  assert.ok(r.ok);
+  const st = c.ctlStatus('a2');
+  assert.strictEqual(st.taskId, taskId);
+  assert.strictEqual(st.origin, 'agent');
+  assert.strictEqual(st.ownership, 'agent');
+});
+test('inheritPage：挂接页（origin=user）开新页 → 继承为挂接页', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('T', 'term');
+  c.attachPage(taskId, 'a1', 'agent');
+  c.linkUserPage('q1', taskId);
+  const r = c.inheritPage('q1', 'q2');
+  assert.ok(r.ok);
+  const st = c.ctlStatus('q2');
+  assert.strictEqual(st.taskId, taskId);
+  assert.strictEqual(st.origin, 'user');
+  assert.strictEqual(st.ownership, 'user');
+});
+test('inheritPage：来源页不在任务 / 任务已结束 → 拒绝（不注册，普通标签）', () => {
+  const c = createQlControl();
+  assert.strictEqual(c.inheritPage('nope', 'x1').ok, false);
+  const { taskId } = c.createTask('T', 'term');
+  c.attachPage(taskId, 'a1', 'agent');
+  c.finishTask(taskId, []);
+  assert.strictEqual(c.inheritPage('a1', 'a2').ok, false);
+  assert.strictEqual(c.ctlStatus('a2'), null); // 未注册页契约：null
+});

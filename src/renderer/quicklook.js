@@ -199,7 +199,7 @@ async function qlOpenPath(p) {
 const looksLikePath = v => /^[A-Za-z]:[\\/]/.test(v) || /^\\\\/.test(v) || (/[\\/]/.test(v) && /\.[A-Za-z0-9]{1,6}$/.test(v) && !/\s/.test(v) && !/^https?:/i.test(v));
 
 // ---------------- 网页 ----------------
-function qlOpenWeb(url) {
+function qlOpenWeb(url, fromTabId) { // fromTabId：任务内页 window.open 出的新页 → main 继承任务注册（用户验收反馈）
   if (!webSupported()) { api.openExternal(url); return; }
   const same = ql.items.find(i => isWebTab(i) && i.url === url && !i.error);
   if (same) { qlActivate(same); return; }
@@ -213,7 +213,7 @@ function qlOpenWeb(url) {
   qlRememberUrl(url);
   qlActivate(it);
   qlDiag('[openWeb-view] ' + url);
-  api.qlViewOpen({ tabId: it.id, url }); // 加载结果经 view-loaded/view-failed 事件回来；等待期间被关则事件处理里补 qlViewClose
+  api.qlViewOpen({ tabId: it.id, url, fromTabId }); // 加载结果经 view-loaded/view-failed 事件回来；等待期间被关则事件处理里补 qlViewClose
 }
 function qlRememberUrl(url) {
   const list = [url, ...(state.config.qlRecent || []).filter(u => u !== url)].slice(0, 5);
@@ -564,9 +564,9 @@ document.addEventListener('click', e => {
 
 api.onQlEvent(ev => {
   if (ev.type === 'view-open-url') {
-    // 网页里 window.open / 右键"打开链接"：在速览窗开新标签，不弹独立窗口
+    // 网页里 window.open / 右键"打开链接"：在速览窗开新标签，不弹独立窗口（带来源页 → 任务内继承）
     const u = String(ev.url || '');
-    if (/^https?:\/\//i.test(u)) qlOpenWeb(u);
+    if (/^https?:\/\//i.test(u)) qlOpenWeb(u, ev.tabId);
   } else if (ev.type === 'view-loaded') {
     const it = ql.items.find(i => i.id === ev.tabId);
     if (!it) { api.qlViewClose({ tabId: ev.tabId }); return; } // 等待期间标签被关了：补关 view

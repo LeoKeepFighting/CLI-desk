@@ -87,6 +87,17 @@ function createQlControl() {
     return { ok: true };
   }
 
+  // 继承（用户验收反馈：agent 页里 target=_blank/window.open 开的新标签曾沦为普通页）：
+  // 任务内存活页开新页 → 新页入同一任务、继承来源页 origin（agent 页→agent 页，挂接页→挂接页）。
+  // 来源页不在任务 / 任务已结束 → 拒绝（新页保持普通标签，零副作用）。
+  function inheritPage(fromTabId, tabId) {
+    const e = byTab.get(fromTabId);
+    if (!e) return { ok: false, error: '来源页不在任务中' };
+    const t = findTask(e.taskId);
+    if (!t || (t.state !== 'ready' && t.state !== 'user_control')) return { ok: false, error: '任务已结束' };
+    return attachPage(t.id, tabId, e.page.origin);
+  }
+
   // 门控：所有 agent 命令先过这里；通过是唯一放行路径
   function agentGate(tabId) {
     const e = entryOf(tabId);
@@ -196,7 +207,7 @@ function createQlControl() {
   function listTasks() {
     return [...tasks.values()].map(t => ({ id: t.id, name: t.name, termId: t.termId, state: t.state }));
   }
-  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, handoverUserPage, unhandoverPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
+  return { createTask, taskByName, findByTerm, attachPage, linkUserPage, handoverUserPage, unhandoverPage, inheritPage, agentGate, agentTouch, takeOver, handBack, ctlStatus, finishTask, viewGone, closeTaskPage, getTask, listTasks };
 }
 
 module.exports = { createQlControl };

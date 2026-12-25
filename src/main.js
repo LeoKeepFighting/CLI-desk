@@ -1143,7 +1143,16 @@ function ensureQlBridge() {
   qlBridge.start();
   return qlBridge;
 }
-ipcMain.handle('ql:view-open', (_e, { tabId, url }) => { const q = ensureQlViews(); if (q) q.open(tabId, url); });
+ipcMain.handle('ql:view-open', (_e, { tabId, url, fromTabId }) => {
+  const q = ensureQlViews(); if (q) q.open(tabId, url);
+  // 继承（用户验收反馈：agent 页里 target=_blank/window.open 开的新标签曾沦为普通页）：
+  // 来源页是存活任务页 → 新页入同一任务、继承来源页 origin（agent 页→agent 页，挂接页→挂接页）；
+  // 来源页不在任务/任务已结束 → 不注册，保持普通标签零副作用。注册成功推 ctl-state → 标签得 agent 样式+遮罩。
+  if (fromTabId) {
+    const ctl = ensureQlControl();
+    if (ctl.inheritPage(String(fromTabId), String(tabId)).ok) pushQlCtlState(String(tabId));
+  }
+});
 ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => {
   const q = ensureQlViews();
   if (!q) return;
