@@ -71,6 +71,7 @@ function openPanel(kind, hooks = {}) {
 
 function closePanel() {
   if (!panel.open) return;
+  if (api.qlFlyoutReport) api.qlFlyoutReport({ open: false }); // 主进程退悬浮窗：view 迁回主窗、shell 窗销毁
   // 有活动 view 标签：面板与网页一起滑出（CSS panel-out + 主进程按帧插值 bounds），动画结束才真正收起
   const anim = panel.onCloseAnim ? panel.onCloseAnim() : null;
   if (!anim && panel.hooks.onClose) panel.hooks.onClose();

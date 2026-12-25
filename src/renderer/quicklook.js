@@ -8,7 +8,7 @@
 // 收起速览窗不会关掉标签；× 关普通标签、收起任务页（进后台角标）；右键菜单按标签身份判定：用户网页=交给 agent，挂接页=取消接管/彻底关闭，agent 页=彻底关闭。
 // ==========================================================================
 
-const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false, ctxOpen: false };
+const ql = { items: [], activeId: null, seq: 0, covered: false, bg: [], bgOpen: false, ctxOpen: false, flyout: false };
 const qlDiag = m => api.qlDiag(m); // 诊断日志（E:\Workstation\99-temp\ql-diag.log）
 const QL_MAX_WEB = 8;
 const QL_RECENT_FILES = 5;
@@ -36,6 +36,7 @@ function qlRenderTabs() {
     </div>`;
   }).join('');
   box.querySelector('.pv-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  qlFlyoutSnap();
 }
 
 function qlActivate(it) {
@@ -46,6 +47,8 @@ function qlActivate(it) {
     if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false });
   }
   ql.activeId = it.id;
+  // 悬浮窗随活动标签走：切到网页 tab 换迁目标；切到非网页（文件预览/开始页）退悬浮窗回窗内停靠
+  if (api.qlFlyoutReport) api.qlFlyoutReport({ open: isWebTab(it), web: isWebTab(it) ? 'web' : '', tabId: it.id, panelW: parseInt(getComputedStyle($('#side-panel')).width) || 480 });
   if (isWebTab(it)) qlShowView(it);
   else if (it.kind === 'start') qlShowStart(it);
   else if (it.r.kind === 'image') openImagePreview(it.tab, it.r, it.text, it.row);
@@ -231,7 +234,7 @@ function qlShowView(it) {
     if (act === 'reload') { api.qlViewNav({ tabId: it.id, n: 3 }); return; }
     if (act === 'zoomIn' || act === 'zoomOut' || act === 'zoomReset') {
       const r = await api.qlViewZoom({ tabId: it.id, action: act === 'zoomIn' ? 'in' : act === 'zoomOut' ? 'out' : 'reset' });
-      if (r && r.ok) { it.zoom = r.level; const z = ui.actions.querySelector('.pv-zoom'); if (z) z.textContent = qlZoomPct(r.level); }
+      if (r && r.ok) { it.zoom = r.level; const z = ui.actions.querySelector('.pv-zoom'); if (z) z.textContent = qlZoomPct(r.level); qlFlyoutSnap(); }
       return;
     }
     if (act === 'translate') {
@@ -261,14 +264,23 @@ function qlShowView(it) {
   ui.body.innerHTML = `<div class="web-slot">${msg}</div>`;
   qlObserveSlot();
   if (!ql.covered) {
-    const r = wasOpen ? null : qlSlotRect();
-    if (r) {
-      api.qlViewAnim({ action: 'open', tabId: it.id, from: { x: r.x + 14, y: r.y, width: r.width, height: r.height }, to: r });
-      // 双保险：动画结束（220ms）后按当前槽位再同步一次，动画期间的任何覆盖都被纠正（审查 #1）
-      setTimeout(() => { const cur = qlActive(); if (cur && cur.id === it.id && panel.open) qlSyncBounds(cur); }, 260);
-    } else qlPlace();
-    api.qlViewShow({ tabId: it.id, visible: true });
+    if (ql.flyout) {
+      // 悬浮窗模式：view 已迁悬浮窗、bounds 由主进程直设，无滑入动画；可见性照旧管理
+      api.qlViewShow({ tabId: it.id, visible: true });
+    } else {
+      const r = wasOpen ? null : qlSlotRect();
+      if (r) {
+        api.qlViewAnim({ action: 'open', tabId: it.id, from: { x: r.x + 14, y: r.y, width: r.width, height: r.height }, to: r });
+        // 双保险：动画结束（220ms）后按当前槽位再同步一次，动画期间的任何覆盖都被纠正（审查 #1）
+        setTimeout(() => { const cur = qlActive(); if (cur && cur.id === it.id && panel.open) qlSyncBounds(cur); }, 260);
+      } else qlPlace();
+      api.qlViewShow({ tabId: it.id, visible: true });
+    }
   }
+  qlApplyFlyoutHidden();
+  qlFlyoutSnap();
+  // 报告面板状态：主进程据此决定是否起悬浮窗（窗口化 + 网页 + 非最大化）
+  if (api.qlFlyoutReport) api.qlFlyoutReport({ open: true, web: 'web', tabId: it.id, panelW: parseInt(getComputedStyle($('#side-panel')).width) || 480 });
 }
 function qlSyncPanelHead(it, ui) {
   const n = (ui && ui.name) || document.querySelector('#side-panel .pv-name');
@@ -497,6 +509,7 @@ panel.onNew = qlNewStart;
 // 关闭动画：有活动 view 标签才退场。网页无 alpha 不能渐隐——只滑 14px 肉眼看不出移动，
 // 面板淡出后网页还亮着才消失很突兀；所以让网页滑出窗口右缘（真"滑走"），面板框照常淡出+14px。
 panel.onCloseAnim = () => {
+  if (ql.flyout) return null; // 悬浮窗模式：view 在悬浮窗里，滑出主窗右缘不成立；closePanel 走立即收起分支
   const it = qlActive();
   if (!it || !isWebTab(it)) return null;
   const r = qlSlotRect();
@@ -529,6 +542,38 @@ document.addEventListener('click', e => {
   if (e.target.closest('#ql-bg-pop') || e.target.closest('#ql-bg-entry')) return;
   ql.bgOpen = false; qlRenderTabs(); qlRenderBgPop(); qlBgCover();
 }, true);
+
+// ---------- 速览悬浮窗（用户验收 2026-12-25 第五轮）----------
+// 悬浮态主窗面板隐藏但活着：状态单一来源仍在这里，外壳(shell)是哑镜像——
+// 点击回传此处合成点击隐藏 DOM 执行，所有既有 handler 原样复用。
+function qlApplyFlyoutHidden() {
+  const el = $('#side-panel');
+  if (ql.flyout && panel.open) el.classList.add('hidden'); // 只加不减：hidden 的移除归 openPanel/closePanel 生命周期
+}
+function qlFlyoutSnap() {
+  if (!ql.flyout || !api.qlFlyoutSnap) return;
+  const it = qlActive();
+  api.qlFlyoutSnap({
+    tabs: ql.items.map(x => ({ id: x.id, title: qlTitle(x), active: x.id === ql.activeId, agent: !!x.agent, loading: !!x.loading, icon: qlIcon(x) })),
+    zoom: it ? qlZoomPct(it.zoom) : '100%',
+    theme: document.documentElement.getAttribute('data-theme') || 'light',
+  });
+}
+api.onFlyoutState(s => {
+  const active = !!(s && s.active);
+  ql.flyout = active;
+  if (!active && panel.open) $('#side-panel').classList.remove('hidden'); // 悬浮回窗内：面板恢复显示
+  qlApplyFlyoutHidden();
+  if (active) qlFlyoutSnap();
+});
+api.onFlyoutCmd(c => {
+  if (!c) return;
+  const q = sel => document.querySelector('#side-panel ' + sel);
+  if (c.w) q('[data-w="' + c.w + '"]')?.click();
+  else if (c.tab) q('[data-ql="' + c.tab + '"]')?.click();
+  else if (c.x) q('[data-qlx="' + c.x + '"]')?.click();
+});
+api.onFlyoutReeval(() => { const it = qlActive(); if (panel.open && it && isWebTab(it)) qlShowView(it); }); // 取消最大化：重报告 → 主进程起悬浮窗（面板已关则不动）
 
 api.onQlEvent(ev => {
   if (ev.type === 'view-open-url') {

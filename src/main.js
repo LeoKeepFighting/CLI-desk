@@ -1344,6 +1344,25 @@ ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => {
 });
 ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); if (visible) qlVisible.add(tabId); else qlVisible.delete(tabId); });
 ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if (q) q.nav(tabId, n); });
+// ---------- 速览悬浮窗（用户验收 2026-12-25 第五轮）----------
+// 窗口化时网页 view 迁到主窗右缘外的独立无框窗（shell 哑镜像），最大化回窗内停靠；
+// 状态单一来源在主渲染进程，悬浮窗外壳只收快照/发命令。
+const { createFlyout } = require('./flyout');
+let qlFlyout = null;
+function ensureQlFlyout() { if (!qlFlyout) qlFlyout = createFlyout({ getWin: () => win, getQlViews: () => qlViews }); return qlFlyout; }
+ipcMain.on('ql:flyout-report', (_e, rep) => {
+  const f = ensureQlFlyout();
+  const want = !!(rep && rep.open && rep.web === 'web' && win && !win.isDestroyed() && !win.isMaximized());
+  if (want) {
+    const ok = f.enter(String(rep.tabId), rep.panelW);
+    try { win.webContents.send('ql:flyout-state', { active: ok, tabId: String(rep.tabId) }); } catch { }
+  } else if (f.isActive()) {
+    f.exit();
+    try { win.webContents.send('ql:flyout-state', { active: false }); } catch { }
+  }
+});
+ipcMain.on('ql:flyout-snap', (_e, snap) => { const s = qlFlyout && qlFlyout.shell(); if (s && !s.isDestroyed()) { try { s.webContents.send('flyout-snap', snap); } catch { } } });
+ipcMain.on('ql:flyout-cmd', (_e, cmd) => { if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-cmd', cmd); } catch { } } });
 // ---------- 速览网页:缩放 / 翻译成中文(用户需求 2026-12-25)----------
 // 缩放:factor=1.2^level(E45 实测,level 0.5≈+9.5%,步长 ±0.5≈±10%);Chromium 按站点记忆缩放,
 // 导航后须重放本页设定(did-navigate 重放,每 tab 只挂一次)。范围 [-3,5] ≈ 58%~249%。
@@ -1634,6 +1653,20 @@ function createWindow() {
       return;
     }
   });
+  // 速览悬浮窗（验收第五轮）：跟随主窗移动/改尺寸/显隐/最大化态切换；
+  // close 进托盘走 hide 事件，show 回桌面走 show 事件，一并跟随。
+  win.on('move', () => { if (qlFlyout && qlFlyout.isActive()) qlFlyout.follow(); });
+  win.on('resize', () => { if (qlFlyout && qlFlyout.isActive()) qlFlyout.follow(); });
+  win.on('hide', () => { if (qlFlyout) qlFlyout.hideForMinimize(); });
+  win.on('show', () => { if (qlFlyout) qlFlyout.showAfterRestore(); });
+  win.on('maximize', () => {
+    if (qlFlyout && qlFlyout.isActive()) {
+      qlFlyout.exit();
+      if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-state', { active: false }); } catch { } }
+    }
+  });
+  win.on('unmaximize', () => { if (win && !win.isDestroyed()) { try { win.webContents.send('ql:flyout-reeval'); } catch { } } });
+  win.on('closed', () => { if (qlFlyout) qlFlyout.dispose(); }); // 主窗真销毁（退出）：悬浮窗不留孤儿
 }
 
 app.setName('CLI-desk');
