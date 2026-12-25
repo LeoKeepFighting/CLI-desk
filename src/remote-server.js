@@ -85,6 +85,21 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
         return send(res, 500, { error: String((e && e.message) || e) });
       }
     }
+    if (method === 'POST' && pathname === '/api/resume') {
+      const raw = await readBody(req, res);
+      if (raw === null) return; // 已应答（413 或连接错）
+      let obj;
+      try { obj = JSON.parse(raw); } catch { return send(res, 400, { error: 'bad json body' }); }
+      const sessionId = obj && typeof obj.sessionId === 'string' ? obj.sessionId : null;
+      if (!sessionId) return send(res, 400, { error: 'sessionId required' });
+      try {
+        const r = await ctx.resumeSession(sessionId); // 已在跑的会话 ctx 直接回原 termId；没在跑的由 ctx 拉起
+        if (!r || !r.termId) return send(res, 404, { error: 'unknown session' });
+        return send(res, 200, { termId: r.termId });
+      } catch (e) {
+        return send(res, 500, { error: String((e && e.message) || e) });
+      }
+    }
     const m = /^\/api\/scrollback\/([^/]+)$/.exec(pathname);
     if (method === 'GET' && m) {
       const termId = decodeURIComponent(m[1]);
@@ -145,7 +160,10 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
 
   // ---------- WS 层（Task 5） ----------
   // 协议：升级路径 /ws?termId=<id>&k=<token>。k 不对 → 401；termId 未知 → 404（都在升级前拒）。
-  // 连接后：二进制帧发回放（非空才发）→ 文本帧 {"t":"ready"} → 之后广播实时二进制帧。
+  // 连接后：文本帧 {"t":"size","cols","rows"}（ctx.getSessionSize 有值才发；必须早于回放——
+  // 手机要先按会话真实尺寸摆好终端再收流，否则桌面宽度的流在窄视口里错位，验收#5）→
+  // 二进制帧发回放（非空才发）→ 文本帧 {"t":"ready"} → 之后广播实时二进制帧。
+  // 会话尺寸变化（桌面窗口缩放）时经 broadcastSize 发同款 size 帧。
   // 客户端→服务端只认文本 JSON {"t":"input","data":string} → ctx.writeInput；其他一律忽略。
 
   function subscribe(termId, ws) {
@@ -185,6 +203,9 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
       ws.on('close', () => unsubscribe(termId, ws));
       ws.on('error', () => { });
       try {
+        let sz = null;
+        try { if (ctx.getSessionSize) sz = ctx.getSessionSize(termId); } catch (e) { log('getSessionSize err: ' + ((e && e.message) || e)); }
+        if (sz && sz.cols > 0 && sz.rows > 0) ws.send(JSON.stringify({ t: 'size', cols: sz.cols, rows: sz.rows }));
         const hist = ctx.replay(termId);
         if (hist) ws.send(Buffer.from(hist, 'utf8'));
         ws.send(JSON.stringify({ t: 'ready' }));
@@ -199,6 +220,17 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
     for (const ws of set) {
       if (ws.readyState !== WebSocket.OPEN) continue;
       try { ws.send(buf); } catch { set.delete(ws); }
+    }
+  }
+
+  // 会话尺寸变化（桌面窗口缩放）→ 通知订阅者重摆终端字号（验收#5）
+  function broadcastSize(termId, cols, rows) {
+    const set = subs.get(termId);
+    if (!set) return;
+    const frame = JSON.stringify({ t: 'size', cols, rows });
+    for (const ws of set) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      try { ws.send(frame); } catch { }
     }
   }
 
@@ -225,7 +257,7 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
     subs.clear();
   }
 
-  return { start, stop, broadcast, closeSession, kickAll };
+  return { start, stop, broadcast, broadcastSize, closeSession, kickAll };
 }
 
 module.exports = { createRemoteServer };

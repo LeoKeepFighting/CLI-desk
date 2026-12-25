@@ -104,18 +104,47 @@
         return;
       }
       for (const s of sessions) {
-        const active = Date.now() - (s.lastOut || 0) < 5000;
-        host.append(el('div', { class: 'card', onclick: () => showDetail(s.termId, s.cwd) },
+        // 验收#4：列表=桌面侧边栏全量会话。live 带 termId 直连；历史会话（termId=null）点按→resume 拉起
+        const live = !!s.termId;
+        const active = live && Date.now() - (s.lastOut || 0) < 5000;
+        const card = el('div', { class: 'card' + (live ? '' : ' dead') },
           el('div', { class: 'card-row' },
             el('span', { class: 'dot ' + (active ? 'on' : 'off') }),
-            el('span', { class: 'term' }, s.termId),
+            el('span', { class: 'term' }, live ? s.termId : (s.title || '历史会话')),
             el('span', { class: 'base' }, cwdBase(s.cwd)),
             el('span', { class: 'time' }, relTime(s.lastOut))),
           el('div', { class: 'cwd-path' }, s.cwd || ''),
-          el('div', { class: 'snippet' }, s.snippet || '')));
+          el('div', { class: 'snippet' }, s.snippet || ''));
+        card.addEventListener('click', () => { if (live) showDetail(s.termId, s.cwd); else resumeSession(s, card); });
+        host.append(card);
       }
     } catch (e) {
       if (!e.unauthorized) host.append(el('div', { class: 'empty' }, '加载失败：' + e.message));
+    }
+  }
+
+  // 点按历史会话（验收#4）：POST /api/resume → 主程序 --resume 拉起（已在跑则直连）→ 进详情
+  async function resumeSession(s, card) {
+    if (!s.sessionId) { toast('无法恢复：缺少会话 ID'); return; }
+    card.style.pointerEvents = 'none';
+    const snip = card.querySelector('.snippet');
+    const oldText = snip ? snip.textContent : '';
+    if (snip) snip.textContent = '正在恢复会话…';
+    try {
+      const res = await api('/api/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: s.sessionId }),
+      });
+      const r = await res.json();
+      if (!res.ok) throw new Error(r.error || ('HTTP ' + res.status));
+      showDetail(r.termId, s.cwd);
+    } catch (e) {
+      if (!e.unauthorized) {
+        if (snip) snip.textContent = oldText;
+        card.style.pointerEvents = '';
+        toast('恢复失败：' + e.message);
+      }
     }
   }
 
@@ -210,33 +239,53 @@
     term.open(host);
     try { fitAddon.fit(); } catch (e) { }
 
+    // 会话尺寸适配（验收#5）：一个 PTY 只有一个尺寸，Claude 按会话真实列数排版；
+    // 手机把字号缩到整宽放得下（等宽字宽≈0.62×字号，下限 4px），仍超宽时 .term-host 横向滚动兜底。
+    // 服务端 size 帧先于回放到达：先摆好终端再收流，不错位。
+    let sessCols = 0, sessRows = 0;
+    function applySize(cols, rows) {
+      if (!term || !(cols > 0) || !(rows > 0)) return;
+      const w = Math.max(60, host.clientWidth - 8);
+      const fs = Math.max(4, Math.min(16, Math.floor(w / (cols * 0.62))));
+      try { term.options.fontSize = fs; } catch (e) { }
+      try { term.resize(cols, rows); } catch (e) { }
+      sessCols = cols; sessRows = rows;
+    }
+
     // 触摸滚动（验收#2）：xterm 不支持触摸手势滚动，单指竖划 = 滚动历史。
     // preventDefault 拦 iOS 页面回弹与合成鼠标事件；代价是手机端触摸选中失效（选中阅读在桌面做）。
-    let tY = null, tAcc = 0;
+    let tY = null, tX = null, tAcc = 0;
     const rowH = () => {
       const r = host.querySelector('.xterm-rows > div');
       const h = r ? r.getBoundingClientRect().height : 0;
       return h > 4 ? h : 16;
     };
     host.addEventListener('touchstart', e => {
-      if (e.touches.length === 1) { tY = e.touches[0].clientY; tAcc = 0; }
+      if (e.touches.length === 1) { tY = e.touches[0].clientY; tX = e.touches[0].clientX; tAcc = 0; }
     }, { passive: true });
     host.addEventListener('touchmove', e => {
       if (tY == null || e.touches.length !== 1) return;
-      const y = e.touches[0].clientY;
+      const y = e.touches[0].clientY, x = e.touches[0].clientX;
       tAcc += tY - y; // 手指上移为正 → scrollLines 正值（朝更新的内容）
       tY = y;
       const h = rowH();
       const lines = Math.trunc(tAcc / h);
       if (lines !== 0) { tAcc -= lines * h; if (term) term.scrollLines(lines); }
+      if (tX != null && host.scrollWidth > host.clientWidth) host.scrollLeft += tX - x; // 超宽会话横向平移兜底（验收#5）
+      tX = x;
       e.preventDefault();
     }, { passive: false });
-    const endTouch = () => { tY = null; tAcc = 0; };
+    const endTouch = () => { tY = null; tX = null; tAcc = 0; };
     host.addEventListener('touchend', endTouch);
     host.addEventListener('touchcancel', endTouch);
     rzHandler = () => {
       if (rzTimer) clearTimeout(rzTimer);
-      rzTimer = setTimeout(() => { rzTimer = null; if (fitAddon && term) try { fitAddon.fit(); } catch (e) { } }, 200);
+      rzTimer = setTimeout(() => {
+        rzTimer = null;
+        if (!term) return;
+        if (sessCols) applySize(sessCols, sessRows); // 会话尺寸已知：只按新宽度重算字号
+        else if (fitAddon) { try { fitAddon.fit(); } catch (e) { } }
+      }, 200);
     };
     window.addEventListener('resize', rzHandler);
 
@@ -273,7 +322,8 @@
           return;
         }
         let m; try { m = JSON.parse(e.data); } catch (err) { return; }
-        if (m.t === 'ready') { backoff = 1000; setBadge('已连接', 'ok'); }
+        if (m.t === 'size') { applySize(m.cols, m.rows); } // 会话真实尺寸 → 缩放字号完整显示（验收#5）
+        else if (m.t === 'ready') { backoff = 1000; setBadge('已连接', 'ok'); }
         else if (m.t === 'exit') {
           wsIntent = false; // 终态：会话结束后服务端随即 close(1000)，不再重连（评审 Important #4 场景 a）
           setBadge('已结束', 'end');

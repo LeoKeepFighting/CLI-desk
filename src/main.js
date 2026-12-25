@@ -243,7 +243,7 @@ function send(ch, ...args) {
   if (win && !win.isDestroyed()) win.webContents.send(ch, ...args);
 }
 
-function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
+function spawnClaude({ termId, cwd, args, cols, rows, autoContinue, sessionId = '' }) {
   let dir = cwd;
   let warn = null;
   if (!dir || !fs.existsSync(dir)) {
@@ -268,7 +268,8 @@ function spawnClaude({ termId, cwd, args, cols, rows, autoContinue }) {
     env: { ...childEnv(), CLI_DESK_TERM_ID: termId },
     useConpty: true,
   });
-  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0, cwd: dir, ring: createRing(), wq: createSerial() };
+  // sessionId/size：手机远程用（验收#4 会话对账、#5 按真实尺寸缩放）；size 与 pty.spawn 的默认值一致
+  const t = { proc, buf: '', timer: null, lastOut: 0, recent: '', rzAt: 0, cwd: dir, ring: createRing(), wq: createSerial(), sessionId, size: { cols: cols || 120, rows: rows || 30 } };
   terms.set(termId, t);
   // cwd 回退警告也要进 ring/广播：手机建会话撞上过期路径时，手机侧能看到"已回退主目录"，
   // 否则手机只看到 Claude 在 home 里跑、毫无线索（评审 Important #1）
@@ -378,19 +379,25 @@ function scheduleAutoContinue(t) {
 
 ipcMain.handle('pty:resume', (_e, { termId, sessionId, cwd, cols, rows, autoContinue }) => {
   acDbg('pty:resume sid=' + sessionId + ' autoContinue=' + !!autoContinue + ' cols=' + cols + ' rows=' + rows + ' cwd=' + cwd);
-  spawnClaude({ termId, cwd, args: ['--resume', sessionId], cols, rows, autoContinue: !!autoContinue });
+  spawnClaude({ termId, cwd, args: ['--resume', sessionId], cols, rows, autoContinue: !!autoContinue, sessionId });
 });
 ipcMain.handle('pty:new', (_e, { termId, cwd, cols, rows }) => {
   // 预先指定会话 ID，这样新会话写入磁盘后能和这个标签页对上
   const sessionId = crypto.randomUUID();
-  spawnClaude({ termId, cwd, args: ['--session-id', sessionId], cols, rows });
+  spawnClaude({ termId, cwd, args: ['--session-id', sessionId], cols, rows, sessionId });
   return sessionId;
 });
 ipcMain.on('pty:write', (_e, termId, data) => { terms.get(termId)?.proc.write(data); });
 ipcMain.on('pty:resize', (_e, termId, cols, rows) => {
   const t = terms.get(termId);
   if (t) t.rzAt = Date.now();
-  if (t && cols > 0 && rows > 0) { try { t.proc.resize(cols, rows); } catch { } }
+  if (t && cols > 0 && rows > 0) {
+    try {
+      t.proc.resize(cols, rows);
+      t.size = { cols, rows };
+      if (remoteServer) remoteServer.broadcastSize(termId, cols, rows); // 手机侧同步重缩字号（验收#5）
+    } catch { }
+  }
 });
 ipcMain.handle('pty:kill', (_e, termId) => {
   const t = terms.get(termId);
@@ -411,9 +418,40 @@ let remoteGen = 0;           // 世代号：teardown 时 +1，让启动中的 sr
 function remoteLog(m) { console.log('[remote] ' + m); }
 function buildRemoteCtx() {
   return {
-    listSessions: () => [...terms].map(([termId, t]) => ({
-      termId, cwd: t.cwd || '', lastOut: t.lastOut || 0, snippet: lastSnippet(t.recent || ''),
-    })),
+    listSessions: () => {
+      // 全量会话列表（验收#4）：与桌面左侧边栏一致——scanner 全量会话减去已归档/隐藏项目/脚本会话；
+      // 在跑的标 live 带 termId；历史会话 termId=null（手机点按 → POST /api/resume 拉起）。按最近活动排序。
+      const archived = new Set(config.archived || []);
+      const hidden = config.showHidden ? null : new Set(config.hidden || []);
+      const live = new Map(); // sessionId -> { termId, lastOut }
+      for (const [termId, t] of terms) if (t.sessionId) live.set(t.sessionId, { termId, lastOut: t.lastOut || 0 });
+      const out = [];
+      const seen = new Set();
+      for (const s of scanner.scan()) {
+        if (archived.has(s.id)) continue;
+        if (hidden && hidden.has(scanner.normCwd(s.cwd))) continue;
+        if (s.scripted && !config.showScripted) continue;
+        seen.add(s.id);
+        const lv = live.get(s.id);
+        const t = lv ? terms.get(lv.termId) : null;
+        out.push({
+          sessionId: s.id,
+          termId: t ? lv.termId : null,
+          cwd: s.cwd || '',
+          title: s.title || '',
+          snippet: t ? lastSnippet(t.recent || '') : (s.lastPrompt || s.firstPrompt || ''),
+          lastOut: t ? (t.lastOut || 0) : (s.updatedAt || 0),
+          live: !!t,
+        });
+      }
+      // 刚新建、jsonl 还没落盘的活跃会话也要在列（否则手机新建的会话从列表消失）
+      for (const [termId, t] of terms) {
+        if (t.sessionId && (seen.has(t.sessionId) || archived.has(t.sessionId))) continue;
+        out.push({ sessionId: t.sessionId || null, termId, cwd: t.cwd || '', title: '', snippet: lastSnippet(t.recent || ''), lastOut: t.lastOut || 0, live: true });
+      }
+      out.sort((a, b) => (b.lastOut || 0) - (a.lastOut || 0));
+      return out;
+    },
     listProjects: () => {
       const seen = new Set(), out = [];
       for (const s of scanner.scan()) { const k = scanner.normCwd(s.cwd); if (!seen.has(k)) { seen.add(k); out.push({ cwd: s.cwd }); } }
@@ -423,9 +461,24 @@ function buildRemoteCtx() {
     createSession: (cwd, prompt) => {
       const termId = allocTermId(terms.keys());
       const sessionId = crypto.randomUUID();
-      spawnClaude({ termId, cwd, args: ['--session-id', sessionId], cols: 80, rows: 24 });
+      spawnClaude({ termId, cwd, args: ['--session-id', sessionId], cols: 80, rows: 24, sessionId });
       if (prompt) injectWhenReady(terms.get(termId), prompt);
       return { termId };
+    },
+    resumeSession: sessionId => {
+      // 手机点按历史会话（验收#4）：已在跑 → 直连原 termId（不重复起进程）；
+      // 没在跑 → --resume 拉起（与桌面侧边栏点会话同语义）。未知/已归档 → null（404）。
+      const s = scanner.scan().find(x => x.id === sessionId);
+      if (!s || (config.archived || []).includes(sessionId)) return null;
+      for (const [termId, t] of terms) if (t.sessionId === sessionId) return { termId };
+      const termId = allocTermId(terms.keys());
+      spawnClaude({ termId, cwd: s.cwd, args: ['--resume', sessionId], cols: 80, rows: 24, sessionId });
+      return { termId };
+    },
+    getSessionSize: termId => {
+      // 会话 PTY 的真实尺寸（验收#5）：手机按它缩放字号完整显示，避免桌面宽度的流在窄视口错位
+      const t = terms.get(termId);
+      return t && t.size && t.size.cols > 0 && t.size.rows > 0 ? { cols: t.size.cols, rows: t.size.rows } : null;
     },
     replay: termId => (terms.get(termId) && terms.get(termId).ring.replay()) || '',
     writeInput: (termId, data) => {

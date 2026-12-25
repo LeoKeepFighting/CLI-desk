@@ -75,6 +75,36 @@ test('scrollback r1 → data:"abc"；r9 → 404', () => withServer(fakeCtx(), as
   assert.equal(nf.status, 404);
 }));
 
+// ---------- 恢复会话（验收#4：手机点按历史会话 → 主程序 --resume 拉起/直连） ----------
+
+test('POST resume 无 token → 401', () => withServer(fakeCtx(), async url => {
+  const res = await fetch(url + 'api/resume', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"sessionId":"s1"}',
+  });
+  assert.equal(res.status, 401);
+}));
+
+test('POST resume 带 sessionId → 200 {termId} 且 ctx.resumeSession 收到 sessionId', () => {
+  let seen;
+  return withServer(fakeCtx({ resumeSession: id => { seen = id; return { termId: 'r3' }; } }), async url => {
+    const res = await fetch(url + 'api/resume', { method: 'POST', headers: JSONH, body: '{"sessionId":"abc"}' });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).termId, 'r3');
+    assert.equal(seen, 'abc');
+  });
+});
+
+test('POST resume 会话不存在（ctx 返回 null）→ 404', () => withServer(fakeCtx({ resumeSession: () => null }), async url => {
+  const res = await fetch(url + 'api/resume', { method: 'POST', headers: JSONH, body: '{"sessionId":"nope"}' });
+  assert.equal(res.status, 404);
+}));
+
+test('POST resume 缺 sessionId → 400', () => withServer(fakeCtx(), async url => {
+  const res = await fetch(url + 'api/resume', { method: 'POST', headers: JSONH, body: '{}' });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, 'sessionId required');
+}));
+
 test('未知 /api/x → 404', () => withServer(fakeCtx(), async url => {
   const res = await fetch(url + 'api/x', { headers: H });
   assert.equal(res.status, 404);
