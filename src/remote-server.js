@@ -2,11 +2,25 @@
 // 手机远程 sidecar（计划 Task 4/5/6）：HTTP REST + Bearer 鉴权 + 静态直出 + WS 流。
 // 无 Electron 依赖（工厂模式照 ql-bridge.js）；会话能力全部经注入的 ctx 进来：
 //   ctx = { listSessions, listProjects, createSession, replay, writeInput, hasSession }
-// WS 协议见 Task 5；本文件当前 broadcast/closeSession/kickAll 为 no-op 占位。
+// WS 协议见 Task 5；静态直出见 Task 6（固定映射表，无用户输入拼路径）。
 const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
 const { WebSocketServer, WebSocket } = require('ws');
 
 const MAX_BODY = 64 * 1024;
+// 静态直出（Task 6）：固定映射表，路径全是常量，天然免穿越；不需要 token。
+const PWA_DIR = path.join(__dirname, 'remote-pwa');
+const NM_DIR = path.join(__dirname, '..', 'node_modules');
+const STATIC = new Map([
+  ['/', { file: path.join(PWA_DIR, 'index.html'), type: 'text/html; charset=utf-8' }],
+  ['/app.js', { file: path.join(PWA_DIR, 'app.js'), type: 'text/javascript; charset=utf-8' }],
+  ['/style.css', { file: path.join(PWA_DIR, 'style.css'), type: 'text/css; charset=utf-8' }],
+  ['/manifest.webmanifest', { file: path.join(PWA_DIR, 'manifest.webmanifest'), type: 'application/manifest+json; charset=utf-8' }],
+  ['/vendor/xterm/xterm.js', { file: path.join(NM_DIR, '@xterm/xterm/lib/xterm.js'), type: 'text/javascript; charset=utf-8' }],
+  ['/vendor/xterm/xterm.css', { file: path.join(NM_DIR, '@xterm/xterm/css/xterm.css'), type: 'text/css; charset=utf-8' }],
+  ['/vendor/xterm/addon-fit.js', { file: path.join(NM_DIR, '@xterm/addon-fit/lib/addon-fit.js'), type: 'text/javascript; charset=utf-8' }],
+]);
 
 function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
   let srv = null;
@@ -83,8 +97,15 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
   function handler(req, res) {
     let pathname = '/';
     try { pathname = new URL(req.url, 'http://localhost').pathname; } catch { }
+    const st = STATIC.get(pathname); // 固定表命中 → 静态直出（先于 /api 分发，不需要 token）
+    if (st) {
+      return fs.readFile(st.file, (err, buf) => {
+        if (err) return send(res, 500, { error: 'static read failed' });
+        res.writeHead(200, { 'Content-Type': st.type, 'Content-Length': buf.length });
+        res.end(buf);
+      });
+    }
     if (!pathname.startsWith('/api/')) {
-      // Task 6 的静态直出挂在这里；当前非 /api 一律 404
       return send(res, 404, { error: 'not found' });
     }
     handleApi(req, res, pathname).catch(e => send(res, 500, { error: String((e && e.message) || e) }));
