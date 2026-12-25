@@ -59,6 +59,13 @@ test('vendor 三资产 200（xterm.js / xterm.css / addon-fit.js）', () => with
   }
 }));
 
+test('静态资产带 Cache-Control: no-store（手机侧永远拿最新，验收迭代期防旧缓存误判）', () => withServer(async url => {
+  for (const p of ['', 'app.js', 'style.css', 'vendor/xterm/xterm.css']) {
+    const res = await fetch(url + p);
+    assert.equal(res.headers.get('cache-control'), 'no-store', p || '/');
+  }
+}));
+
 test('/../src/main.js 与 /nope → 404', () => withServer(async url => {
   const port = new URL(url).port;
   assert.equal(await rawStatus(port, '/../src/main.js'), 404);

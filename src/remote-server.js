@@ -116,7 +116,8 @@ function createRemoteServer({ host, port, getToken, ctx, log = () => {} }) {
     if (st) {
       return fs.readFile(st.file, (err, buf) => {
         if (err) return send(res, 500, { error: 'static read failed' });
-        res.writeHead(200, { 'Content-Type': st.type, 'Content-Length': buf.length });
+        // no-store：PWA 迭代期手机浏览器必须拿最新（无缓存头时启发式缓存可能喂旧 JS/CSS，验收误判）；局域网代价可忽略
+        res.writeHead(200, { 'Content-Type': st.type, 'Content-Length': buf.length, 'Cache-Control': 'no-store' });
         res.end(buf);
       });
     }
