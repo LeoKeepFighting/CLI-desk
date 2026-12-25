@@ -193,4 +193,53 @@ test('js / cdp 透传返回值', async () => {
   assert.deepStrictEqual(c.data, { frameTree: {} });
   assert.deepStrictEqual(env.calls.js, [[tabId, '1+1']]);
   assert.deepStrictEqual(env.calls.cdp, [[tabId, 'Page.getFrameTree', undefined]]);
+});// ---- 审查修复（I3/I4/I6/C1）----
+test('task.finish keep 标量 coerce 成数组（标量不得被静默忽略）', async () => {
+  const env = mkEnv();
+  const { taskId } = (await d(env, 'task.create', { name: 't' }, 'T1')).data;
+  const { tabId } = (await d(env, 'tab.open', { url: 'http://x/', task: 't' }, 'T1')).data;
+  const r = await d(env, 'task.finish', { task: 't', keep: tabId }, 'T1'); // 标量字符串
+  assert.ok(r.ok);
+  assert.strictEqual(env.viewsMap.has(tabId), true); // 标量 keep 应保留该页
+  assert.ok(env.pushed.includes(tabId));
+  void taskId;
+});
+test('snapshot：tabId 直给时 label 取任务内真实 label；首触后 pages 含新挂页', async () => {
+  const env = mkEnv();
+  await d(env, 'task.create', { name: 't' }, 'T1');
+  const { tabId: a1 } = (await d(env, 'tab.open', { url: 'http://x1/', task: 't' }, 'T1')).data;
+  const { tabId: a2 } = (await d(env, 'tab.open', { url: 'http://x2/', task: 't' }, 'T1')).data;
+  const r = await d(env, 'snapshot', { page: a2, task: 't' }, 'T1'); // tabId 直给
+  assert.ok(r.ok);
+  assert.deepStrictEqual(env.calls.snap[0], [a2, { label: 'p2', scope: undefined, root: undefined, includeStableLocator: undefined }]);
+  assert.deepStrictEqual(r.data.pages, [{ label: 'p1', tabId: a1 }, { label: 'p2', tabId: a2 }]);
+  const env2 = mkEnv();
+  await d(env2, 'task.create', { name: 't' }, 'T1');
+  env2.viewsMap.set('u1', { webContents: mkWc('http://u/'), visible: true });
+  const r2 = await d(env2, 'snapshot', { page: 'u1', task: 't' }, 'T1'); // 空任务首触用户页
+  assert.deepStrictEqual(env2.calls.snap[0], ['u1', { label: 'p1', scope: undefined, root: undefined, includeStableLocator: undefined }]);
+  assert.deepStrictEqual(r2.data.pages, [{ label: 'p1', tabId: 'u1' }]);
+});
+test('gated：tabId 无 view 时不挂接（任务已关闭），防陈旧 ref 挂成幽灵页', async () => {
+  const env = mkEnv();
+  const { taskId } = (await d(env, 'task.create', { name: 't' }, 'T1')).data;
+  const r = await d(env, 'click', { page: 'ghost1', task: 't', target: '@1' }, 'T1');
+  assert.strictEqual(r.error, '任务已关闭');
+  assert.strictEqual(env.calls.click.length, 0);
+  assert.strictEqual(env.ctl.getTask(taskId).pages.length, 0); // 不得挂出幽灵页
+});
+test('click/wheel 派发前后发 busy 握手（遮罩让路）；js 不握手', async () => {
+  const env = mkEnv();
+  await d(env, 'task.create', { name: 't' }, 'T1');
+  const { tabId } = (await d(env, 'tab.open', { url: 'http://x/', task: 't' }, 'T1')).data;
+  const sent = [];
+  env.viewsMap.get(tabId).webContents.send = (ch, arg) => sent.push([ch, arg]);
+  await d(env, 'click', { page: 'p1', task: 't', target: '@1' }, 'T1');
+  assert.deepStrictEqual(sent, [['ql-bridge-busy', true], ['ql-bridge-busy', false]]);
+  sent.length = 0;
+  await d(env, 'wheel', { page: 'p1', task: 't', dy: 100 }, 'T1');
+  assert.deepStrictEqual(sent, [['ql-bridge-busy', true], ['ql-bridge-busy', false]]);
+  sent.length = 0;
+  await d(env, 'js', { page: 'p1', task: 't', code: '1' }, 'T1');
+  assert.deepStrictEqual(sent, []);
 });

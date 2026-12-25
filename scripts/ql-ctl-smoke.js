@@ -58,14 +58,16 @@ app.whenReady().then(async () => {
   if (toastText !== '围观中——点「接管」即可操作') fail('toast text wrong: ' + toastText);
 
   // ③ takeOver → 遮罩隐藏 + 文案「你已接管」+ 按钮变「归还 agent」
-  await js('window.__qlBridgeCtl.takeOver()');
+  const exposed = await js('typeof window.__qlBridgeCtl');
+  if (exposed !== 'undefined') fail('__qlBridgeCtl 不应暴露给页面主世界（审查 I7）');
+  await js("(() => { const b = [...document.querySelectorAll('#ql-bridge-bar button')].find(x => x.textContent.trim() === '接管'); if (!b) return 'no-btn'; b.click(); return 'ok'; })()");
   await waitFor(async () => (await js("document.getElementById('ql-bridge-mask').style.display")) === 'none', 3000, 'mask hidden after takeOver');
   const afterTake = await js("document.getElementById('ql-bridge-bar').textContent");
   if (!afterTake.includes('你已接管')) fail('takeOver status text wrong: ' + afterTake);
   if (!afterTake.includes('归还 agent')) fail('takeOver button should be 归还 agent: ' + afterTake);
 
   // ④ handBack 往返 → 遮罩回来
-  await js('window.__qlBridgeCtl.handBack()');
+  await js("(() => { const b = [...document.querySelectorAll('#ql-bridge-bar button')].find(x => x.textContent.trim() === '归还 agent'); if (!b) return 'no-btn'; b.click(); return 'ok'; })()");
   await waitFor(async () => (await js("document.getElementById('ql-bridge-mask').style.display")) === 'block', 3000, 'mask back after handBack');
 
   // ⑤ 焦点探测（Electron 45，spec builder-note 遗留）：打印结果记入 ledger

@@ -1,12 +1,12 @@
 'use strict';
 // 速览接管桥 preload（计划② Task 5）：给每个 ql view 文档注入遮罩 + 边缘提示环 + 底部控制条。
-// sandboxed（Electron 默认 contextIsolation:true/sandbox:true，不显式关）→ 只有 contextBridge/ipcRenderer 可用。
+// sandboxed（Electron 默认 contextIsolation:true/sandbox:true，不显式关）→ 只有 ipcRenderer 可用。
 // 流程：文档启动发 ql-ctl-hello → main 以 event.sender 反查 tabId 应答 ql-ctl-state；
 //   show=false（用户页无任务）什么都不注入；main 在 ownership 变化时推送 ql-ctl-state；
 //   导航后 preload 每文档重跑，hello 往返即恢复。
 // 页面 CSS 冲突对策：全部关键样式内联 + !important；容器 id 用 ql-bridge-* 前缀。
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { ipcRenderer } = require('electron');
 
 // 边缘提示环主色来源：src/renderer/style.css:24 --brand: #c96442（:root classic 浅色主题主色）
 const BRAND = '#c96442';
@@ -70,12 +70,13 @@ function build() {
       'border-radius': '999px', padding: '5px 12px', cursor: 'pointer',
       font: '12px system-ui, sans-serif', 'white-space': 'nowrap',
     }, extra || {})));
-    // 按钮在隔离世界创建，直接走 ipcRenderer（__qlBridgeCtl 暴露给主世界页面脚本用）
-    b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action }); });
+    // 按钮在隔离世界创建，直接走 ipcRenderer（控制面不暴露给页面主世界，审查 I7）
+    if (action) b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action }); });
     el.bar.appendChild(b);
     return b;
   };
-  el.takeBtn = mkBtn('接管', 'takeOver', { background: BRAND });
+  el.takeBtn = mkBtn('接管', null, { background: BRAND });
+  el.takeBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); ipcRenderer.send('ql-ctl-action', { action: agentMode ? 'takeOver' : 'handBack' }); });
   el.stopBtn = mkBtn('停止任务', 'stopTask', {});
   // 一次性轻提示（首次被拦点击弹，2.5s 自隐，每文档一次）
   el.toast = mk('ql-bridge-toast', st({
@@ -101,6 +102,7 @@ function onDocKey(e) { e.preventDefault(); e.stopPropagation(); }
 
 function setAgentMode(agent) {
   if (!el.mask) return;
+  agentMode = agent;
   el.mask.style.setProperty('display', agent ? 'block' : 'none', 'important');
   el.glow.style.setProperty('display', agent ? 'block' : 'none', 'important');
   if (agent && !keyBlocker) {
@@ -121,7 +123,16 @@ function setAgentMode(agent) {
 function update(state) {
   el.title.textContent = String(state.taskName || state.pageTitle || '');
   setAgentMode(state.ownership !== 'user');
+  applyBusy();
 }
+// busy 握手（审查 C1）：main 在派发合成 click/wheel 前置 true、完事置 false——
+// 遮罩临时 pointer-events:none 让路，否则 agent 的点击打在遮罩上且 ops 假成功
+let busy = false;
+let agentMode = true; // 接管/归还按钮的 action 随当前模式（审查修复：原先写死 takeOver，点「归还 agent」无效）；模块级——setAgentMode 要写它
+function applyBusy() {
+  if (el.mask) el.mask.style.setProperty('pointer-events', busy ? 'none' : 'auto', 'important');
+}
+ipcRenderer.on('ql-bridge-busy', (_e, on) => { busy = !!on; applyBusy(); });
 
 function teardown() {
   if (keyBlocker) { document.removeEventListener('keydown', keyBlocker, true); keyBlocker = null; }
@@ -150,9 +161,5 @@ ipcRenderer.on('ql-ctl-state', (_e, state) => {
 });
 ipcRenderer.send('ql-ctl-hello');
 
-// 页面主世界可用（smoke/页面脚本经此触发动作）；按钮自身走隔离世界 ipcRenderer
-contextBridge.exposeInMainWorld('__qlBridgeCtl', {
-  takeOver: () => ipcRenderer.send('ql-ctl-action', { action: 'takeOver' }),
-  handBack: () => ipcRenderer.send('ql-ctl-action', { action: 'handBack' }),
-  stopTask: () => ipcRenderer.send('ql-ctl-action', { action: 'stopTask' }),
-});
+// 审查 I7：不 exposeInMainWorld——被访问网页（含第三方脚本）的主世界不可触控制面
+// （takeOver 劫持 / stopTask 杀终端）。smoke 经底条真实按钮 dispatchEvent 触发动作。

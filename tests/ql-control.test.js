@@ -145,3 +145,28 @@ test('listTasks：全部任务摘要（id/name/termId/state）', () => {
   assert.deepStrictEqual(list.map(t => [t.name, t.state]), [['a', 'ready'], ['b', 'ready']]);
   assert.ok(list.every(t => t.id && 'termId' in t));
 });
+// ---- 审查修复（I5/I2/I6）----
+test('agentGate：user_control 是任务级——接管 p1 后 p2 也被拒（用户正在操作）', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'a1', 'agent');
+  c.attachPage(taskId, 'a2', 'agent');
+  c.takeOver('a1');
+  assert.strictEqual(c.agentGate('a2').error, '用户正在操作');
+  c.handBack('a1');
+  assert.strictEqual(c.agentGate('a2').ok, true); // 归还后恢复
+});
+test('viewGone：页从任务 pages 移除（不留幽灵页）', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'a1', 'agent');
+  c.attachPage(taskId, 'a2', 'agent');
+  c.viewGone('a1');
+  assert.deepStrictEqual(c.getTask(taskId).pages.map(p => p.tabId), ['a2']);
+});
+test('ctlStatus：带 taskId（main 反查任务用，免重名歧义）', () => {
+  const c = createQlControl();
+  const { taskId } = c.createTask('t', 'term');
+  c.attachPage(taskId, 'a1', 'agent');
+  assert.strictEqual(c.ctlStatus('a1').taskId, taskId);
+});

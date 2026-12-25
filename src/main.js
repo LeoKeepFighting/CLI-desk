@@ -1041,7 +1041,9 @@ function qlCtlStateFor(tabId) {
   const v = qlViews && qlViews._views.get(tabId);
   const st = ensureQlControl().ctlStatus(tabId, v ? v.webContents.getURL() : undefined);
   if (!st) return { show: false };
-  return { show: true, ownership: st.ownership, taskName: st.taskName, pageTitle: v ? v.webContents.getTitle() : '' };
+  // show=控制面存活：finished/closed 任务的保留页不推死控件（审查 I2）；user_control 期间条仍在（可归还）
+  const alive = st.state === 'ready' || st.state === 'user_control';
+  return { show: alive, ownership: st.ownership, taskName: st.taskName, pageTitle: v ? v.webContents.getTitle() : '' };
 }
 // 焦点探测（Task 5，ql-ctl-smoke 实测 Electron 45）：wc.blur/view.setFocusable/wc.setFocusable
 // 均 undefined，仅 wc.focus 存在 → 无 setFocusable 可用，维持"不主动 focus + 遮罩拦输入 +
@@ -1087,7 +1089,7 @@ ipcMain.on('ql-ctl-action', (e, payload) => {
     if (win) { try { win.webContents.focus(); } catch { } } // 归还：焦点回终端
   } else if (action === 'stopTask') {
     const st = ctl.ctlStatus(tabId);
-    const task = st && st.taskName ? ctl.taskByName(st.taskName) : null;
+    const task = st && st.taskId ? ctl.getTask(st.taskId) : null; // taskId 反查，免重名杀错终端（审查 I6）
     if (task && task.termId) {
       const t = terms.get(task.termId);
       if (t && t.proc) { try { t.proc.write('\x03'); } catch { } } // Ctrl+C 停 CLI 进程
@@ -1142,12 +1144,9 @@ ipcMain.handle('ql:view-close', (_e, { tabId }) => {
   qlVisible.delete(tabId);
   const ctl = ensureQlControl();
   const st = ctl.ctlStatus(tabId);
-  if (st && st.taskName) {
-    const task = ctl.taskByName(st.taskName);
-    if (task) {
-      const r = ctl.closeTaskPage(task.id, tabId);
-      if (r.ok) pushQlCtlState(tabId); // releasePage 效应：遮罩/条消失 + 标签转用户态
-    }
+  if (st && st.taskId) { // taskId 反查，免重名歧义（审查 I6）
+    const r = ctl.closeTaskPage(st.taskId, tabId);
+    if (r.ok) pushQlCtlState(tabId); // releasePage 效应：遮罩/条消失 + 标签转用户态
   }
 });
 // 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程按帧插值（open 220ms / close 300ms），

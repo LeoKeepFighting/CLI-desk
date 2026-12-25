@@ -62,6 +62,7 @@ function createQlControl() {
     const t = findTask(e.taskId);
     if (!t || t.state === 'closed') return { ok: false, error: E_CLOSED };
     if (t.state === 'finished') return { ok: false, error: E_FINISHED };
+    if (t.state === 'user_control') return { ok: false, error: E_USER_OP }; // 用户接管是任务级（审查 I5）
     if (e.page.ownership === 'user') return { ok: false, error: E_USER_OP };
     return { ok: true, page: e.page, task: t };
   }
@@ -102,6 +103,7 @@ function createQlControl() {
     if (!e) return null;
     const t = findTask(e.taskId);
     const out = {
+      taskId: t ? t.id : null, // main 反查任务用，免重名歧义（审查 I6）
       ownership: e.page.ownership,
       state: t ? t.state : 'closed',
       taskName: t ? t.name : '',
@@ -133,7 +135,10 @@ function createQlControl() {
     const e = entryOf(tabId);
     if (!e) return {};
     const t = findTask(e.taskId);
-    if (t && t.state !== 'finished') t.state = 'closed';
+    if (t) {
+      if (t.state !== 'finished') t.state = 'closed';
+      t.pages = t.pages.filter(p => p.tabId !== tabId); // 不留幽灵页（审查 I2）
+    }
     byTab.delete(tabId);
     return {};
   }

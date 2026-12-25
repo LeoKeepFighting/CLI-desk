@@ -95,10 +95,34 @@ app.whenReady().then(async () => {
   const ctl = createQlControl();
   const cmds = createQlBridgeCmds({
     getCtl: () => ctl, getViews: () => qv, getSnap: () => snap, getOps: () => ops,
-    emit: ev => emitted.push(ev), pushCtl: tabId => pushed.push(tabId), visible,
+    emit: ev => emitted.push(ev),
+    pushCtl: tabId => {
+      pushed.push(tabId);
+      // 与 main 的 pushQlCtlState 同形：推 ql-ctl-state 到 preload（smoke 钉住遮罩/条出现与消失）
+      const v = qv._views.get(tabId);
+      if (!v) return;
+      const st2 = ctl.ctlStatus(tabId);
+      const state = st2 && (st2.state === 'ready' || st2.state === 'user_control')
+        ? { show: true, ownership: st2.ownership, taskName: st2.taskName, pageTitle: '' }
+        : { show: false };
+      try { v.webContents.send('ql-ctl-state', state); } catch { }
+    },
+    visible,
   });
   const bridge = createQlBridgeServer({ pipeName: PIPE, log: () => {}, handler: (req, respond) => { cmds.dispatch(req).then(respond, e => respond({ ok: false, error: String((e && e.message) || e) })); } });
   bridge.start();
+  // 生产形态：preload hello 应答 ql-ctl-state（show 以任务存活为准）——钉住遮罩+agent 操作组合（审查 C1/I2）
+  const { ipcMain } = require('electron');
+  ipcMain.on('ql-ctl-hello', e => {
+    let tabId = null;
+    for (const [id, v] of qv._views) if (v.webContents === e.sender) tabId = id;
+    if (tabId == null) return;
+    const st2 = ctl.ctlStatus(tabId);
+    const state = st2 && (st2.state === 'ready' || st2.state === 'user_control')
+      ? { show: true, ownership: st2.ownership, taskName: st2.taskName, pageTitle: '' }
+      : { show: false };
+    try { e.sender.send('ql-ctl-state', state); } catch { }
+  });
 
   const loaded = tabId => waitFor(() => emitted.some(ev => ev.type === 'view-loaded' && ev.tabId === tabId), 20000, 'view-loaded ' + tabId);
   const bounds = tabId => qv.setBounds(tabId, { x: 120, y: 120, width: 860, height: 560 });
@@ -116,9 +140,8 @@ app.whenReady().then(async () => {
   const opened = await expectOk(runCli('tab.open', '--url', url, '--task', '验收'), 'tab.open');
   if (opened.label !== 'p1') fail('tab.open label 应 p1，实际 ' + opened.label);
   bounds(opened.tabId);
-  bounds(opened.tabId);
-  console.error('VB1 ' + JSON.stringify(qv._views.get(opened.tabId).getBounds()));
-  console.error('BW1 ' + (await expectOk(runCli('js', '--task', '验收', '--page', 'p1', '--code', 'innerWidth + "x" + innerHeight'), 'bw1')).result);
+  // 生产形态：hello 应答 show:true 后 preload 注入遮罩；agent 的 click 必须穿过遮罩命中页面（审查 C1）
+  await waitFor(async () => (await ops.js(opened.tabId, '!!document.getElementById("ql-bridge-mask")')).result === true, 8000, 'mask injected');
   if (!emitted.some(ev => ev.type === 'agent-tab' && ev.tabId === opened.tabId && ev.taskName === '验收')) fail('缺 agent-tab 事件');
   if (visible.has(opened.tabId)) fail('tab.open 后不应可见');
 
@@ -127,9 +150,7 @@ app.whenReady().then(async () => {
   const m = snapd.text.match(/button \[ref=(\d+)/);
   if (!m) fail('snapshot 应含 button [ref=N]，实际:\n' + snapd.text);
   const ref = m[1];
-  const clk = await expectOk(runCli('click', '--task', '验收', '--page', 'p1', '--target', ref), 'click ref');
-  console.error('CLICK DATA ' + JSON.stringify(clk));
-  const vp = await expectOk(runCli('js', '--task', '验收', '--page', 'p1', '--code', 'JSON.stringify([innerWidth,innerHeight,document.getElementById(\'btn\').getBoundingClientRect(),[scrollX,scrollY]])'), 'vprobe'); console.error('VPROBE ' + JSON.stringify(vp.result));
+  await expectOk(runCli('click', '--task', '验收', '--page', 'p1', '--target', ref), 'click ref');
   await waitFor(async () => (await expectOk(runCli('js', '--task', '验收', '--page', 'p1', '--code', 'document.getElementById("marker").textContent'), 'js marker')).result === 'clicked', 8000, 'marker clicked');
 
   // 5) type（css locator）→ value 断言
@@ -142,6 +163,7 @@ app.whenReady().then(async () => {
   bounds('u1');
   await expectOk(runCli('click', '--task', '验收', '--page', 'u1', '--target', 'css:#btn'), 'click u1（首触翻转）');
   if (!pushed.includes('u1')) fail('首触翻转应 pushCtl(u1)');
+  await waitFor(async () => (await ops.js('u1', '!!document.getElementById("ql-bridge-mask")')).result === true, 8000, 'u1 mask after flip'); // Review Focus 2 端到端
   const st = await expectOk(runCli('task.status', '--task', '验收'), 'task.status');
   const u1p = st.pages.find(p => p.tabId === 'u1');
   if (!u1p || u1p.origin !== 'user' || u1p.ownership !== 'agent') fail('u1 应 origin=user ownership=agent，实际 ' + JSON.stringify(u1p));
@@ -162,10 +184,13 @@ app.whenReady().then(async () => {
   if (fin.state !== 'finished') fail('finish 后 state 应 finished');
   if (qv._views.has(opened.tabId)) fail('finish 后 agent 页 view 应销毁');
   if (!qv._views.has('u1')) fail('finish 后用户页 view 应保留');
+  await waitFor(async () => (await ops.js('u1', '!!document.getElementById("ql-bridge-bar")')).result === false, 8000, 'u1 bar torn down after finish'); // 审查 I2：保留页不留死控件
   if (!pushed.includes('u1')) fail('finish releasePage 应 pushCtl(u1)');
 
   // 9) finished 后一切 agent 命令被拒（定格文案）
-  await expectErr(runCli('click', '--task', '验收', '--page', 'p1', '--target', ref), '任务已结束', 'finished 后 click');
+  // p1 被 finish 销毁（view+条目+pages 全清）→ 任务已关闭；u1 保留（条目在、任务 finished）→ 任务已结束
+  await expectErr(runCli('click', '--task', '验收', '--page', 'p1', '--target', ref), '任务已关闭', 'finished 后 click 已销毁页');
+  await expectErr(runCli('click', '--task', '验收', '--page', 'u1', '--target', 'css:#btn'), '任务已结束', 'finished 后 click 保留页');
   const list2 = await expectOk(runCli('tab.list', '--task', '验收'), 'tab.list after finish');
   const u1b = list2.find(p => p.tabId === 'u1');
   if (!u1b || u1b.ownership !== 'user') fail('finish 后用户页 ownership 应 user，实际 ' + JSON.stringify(u1b));

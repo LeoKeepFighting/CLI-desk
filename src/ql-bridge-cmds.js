@@ -53,6 +53,8 @@ function createQlBridgeCmds(deps) {
     if (!entry) {
       if (!tgt.task) throw new Error('任务已关闭');
       if (tgt.task.state === 'user_control') throw new Error('用户正在操作'); // 零副作用：接管期间不挂新页
+      const vw = deps.getViews();
+      if (!vw || !vw._views.has(tgt.tabId)) throw new Error('任务已关闭'); // 无 view：陈旧 tabId/已彻底关闭，不挂成幽灵页（审查 I6）
       const r = ctl.linkUserPage(tgt.tabId, tgt.task.id);
       if (!r.ok) throw new Error(r.error);
       if (r.flip) deps.pushCtl(tgt.tabId);
@@ -65,13 +67,21 @@ function createQlBridgeCmds(deps) {
     return run(tgt, g);
   }
 
-  // 副作用执行器（spec §6 内存策略）：closeView 销毁 view + 删标签；releasePage 推 ctl 状态（遮罩/条消失、标签转用户态）
+  // busy 握手：preload 收到后临时把遮罩 pointer-events 置 none——CDP 合成点击否则会打在遮罩上且 ops 假成功（审查 C1）
+  function busy(tabId, on) {
+    const views = deps.getViews();
+    const v = views && views._views.get(tabId);
+    if (v && v.webContents) { try { v.webContents.send('ql-bridge-busy', on); } catch { } }
+  }
+
+  // 副作用执行器（spec §6 内存策略）：closeView 销毁 view + 删标签 + 清控制条目；releasePage 推 ctl 状态（遮罩/条消失、标签转用户态）
   function applyEffects(effects) {
     const views = deps.getViews();
     const out = [];
     for (const e of effects || []) {
       if (e.kind === 'closeView') {
         if (views) views.close(e.tabId);
+        deps.getCtl().viewGone(e.tabId); // 清控制条目：task.status/tab.list 不留幽灵页（审查 I2）
         visible.delete(e.tabId);
         deps.emit({ type: 'tab-removed', tabId: e.tabId });
         out.push({ kind: e.kind, tabId: e.tabId, done: true });
@@ -117,7 +127,9 @@ function createQlBridgeCmds(deps) {
         case 'task.finish': {
           const tt = taskOf(req);
           if (tt.error) return { ok: false, error: tt.error };
-          const r = ctl.finishTask(tt.task.id, args.keep);
+          const keepRaw = args.keep;
+          const keep = Array.isArray(keepRaw) ? keepRaw : (keepRaw == null || keepRaw === '' ? [] : [keepRaw]); // 标量 coerce（审查 I3）
+          const r = ctl.finishTask(tt.task.id, keep);
           if (!r.ok) return { ok: false, error: r.error };
           return { ok: true, data: { taskId: tt.task.id, state: 'finished', effects: applyEffects(r.effects) } };
         }
@@ -169,19 +181,29 @@ function createQlBridgeCmds(deps) {
           return { ok: true, data: pagesOut(tt.task).map(p => ({ tabId: p.tabId, label: p.label, url: p.url, title: p.title, ownership: p.ownership, visible: p.visible })) };
         }
         case 'snapshot':
-          return { ok: true, data: await gated(req, async tgt => {
-            const label = tgt.label || 'p1';
+          return { ok: true, data: await gated(req, async (tgt, g) => {
+            // label/pages 取门控后的活任务数据（g.task 是 control 内部对象）：首触挂接/多页 tabId 直给都不错标（审查 I4）
+            const live = g.task.pages.find(p => p.tabId === tgt.tabId);
+            const label = (live && live.label) || tgt.label || 'p1';
             const r = await deps.getSnap().snapshot(tgt.tabId, { label, scope: args.scope, root: args.root, includeStableLocator: args.includeStableLocator });
-            return { text: r.text, pages: tgt.task ? tgt.task.pages.map(p => ({ label: p.label, tabId: p.tabId })) : [{ label, tabId: tgt.tabId }] };
+            return { text: r.text, pages: g.task.pages.map(p => ({ label: p.label, tabId: p.tabId })) };
           }) };
         case 'click':
-          return { ok: true, data: await gated(req, tgt => deps.getOps().click(tgt.tabId, args.target)) };
+          return { ok: true, data: await gated(req, async tgt => {
+            busy(tgt.tabId, true); // 合成输入派发前遮罩让路（审查 C1）
+            try { return await deps.getOps().click(tgt.tabId, args.target); }
+            finally { busy(tgt.tabId, false); }
+          }) };
         case 'type':
           return { ok: true, data: await gated(req, tgt => deps.getOps().type(tgt.tabId, args.target, args.text)) };
         case 'navigate':
           return { ok: true, data: await gated(req, tgt => deps.getOps().navigate(tgt.tabId, args.url)) };
         case 'wheel':
-          return { ok: true, data: await gated(req, tgt => deps.getOps().wheel(tgt.tabId, { dx: args.dx, dy: args.dy })) };
+          return { ok: true, data: await gated(req, async tgt => {
+            busy(tgt.tabId, true);
+            try { return await deps.getOps().wheel(tgt.tabId, { dx: args.dx, dy: args.dy }); }
+            finally { busy(tgt.tabId, false); }
+          }) };
         case 'js':
           return { ok: true, data: await gated(req, tgt => deps.getOps().js(tgt.tabId, args.code)) };
         case 'cdp':
