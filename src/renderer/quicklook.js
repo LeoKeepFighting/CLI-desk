@@ -208,20 +208,22 @@ function qlShowView(it) {
     onResize: qlPlace,
     onClose: () => { api.qlViewShow({ tabId: it.id, visible: false }); },
   });
-  qlSyncPanelHead(it, ui);
-  ui.actions.innerHTML = `
+  // 第一栏(用户验收 2026-12-25 第二轮):不显示窗口名;后退/前进/刷新放左边(复用 title 槽,flex:1 顶左);
+  // 缩放挪到原 actions 位(右侧),译/复制跟在其后;toolbar 空置自动隐藏(:empty)
+  const titleSlot = ui.name.parentNode;
+  titleSlot.innerHTML = `
       <button class="pv-btn" data-w="back" title="后退">${icon('back', 16, 2)}</button>
       <button class="pv-btn" data-w="forward" title="前进">${icon('chevron', 16, 2)}</button>
-      <button class="pv-btn" data-w="reload" title="刷新">${icon('refresh', 15)}</button>
+      <button class="pv-btn" data-w="reload" title="刷新">${icon('refresh', 15)}</button>`;
+  ui.actions.innerHTML = `
+      <button class="pv-btn" data-w="zoomOut" title="缩小">${icon('minus', 15, 2)}</button>
+      <span class="pv-zoom" data-w="zoomReset" title="重置为 100%" style="cursor:pointer">${qlZoomPct(it.zoom)}</span>
+      <button class="pv-btn" data-w="zoomIn" title="放大">${icon('plus', 15, 2)}</button>
       <span class="pv-sep"></span>
       <button class="pv-btn${it.translated ? ' on' : ''}" data-w="translate" title="${it.translated ? '恢复原文' : '翻译成中文'}">译</button>
       <span class="pv-sep"></span>
       <button class="pv-btn" data-w="copy" title="复制链接">${icon('copy', 15)}</button>`;
-  // 网页缩放(用户需求 2026-12-25):toolbar 显示当前百分比,点百分比重置 100%
-  ui.toolbar.innerHTML = `
-      <button class="pv-btn" data-w="zoomOut" title="缩小">${icon('minus', 15, 2)}</button>
-      <span class="pv-zoom" data-w="zoomReset" title="重置为 100%" style="cursor:pointer">${qlZoomPct(it.zoom)}</span>
-      <button class="pv-btn" data-w="zoomIn" title="放大">${icon('plus', 15, 2)}</button>`;
+  ui.toolbar.innerHTML = '';
   const onWebAct = async act => {
     if (act === 'copy') { api.writeClipboard(it.url); toast('已复制链接'); return; }
     if (act === 'back') { api.qlViewNav({ tabId: it.id, n: 1 }); return; }
@@ -229,7 +231,7 @@ function qlShowView(it) {
     if (act === 'reload') { api.qlViewNav({ tabId: it.id, n: 3 }); return; }
     if (act === 'zoomIn' || act === 'zoomOut' || act === 'zoomReset') {
       const r = await api.qlViewZoom({ tabId: it.id, action: act === 'zoomIn' ? 'in' : act === 'zoomOut' ? 'out' : 'reset' });
-      if (r && r.ok) { it.zoom = r.level; const z = ui.toolbar.querySelector('.pv-zoom'); if (z) z.textContent = qlZoomPct(r.level); }
+      if (r && r.ok) { it.zoom = r.level; const z = ui.actions.querySelector('.pv-zoom'); if (z) z.textContent = qlZoomPct(r.level); }
       return;
     }
     if (act === 'translate') {
@@ -251,6 +253,7 @@ function qlShowView(it) {
     }
   };
   const onWebClick = e => { const b = e.target.closest('[data-w]'); if (b) Promise.resolve(onWebAct(b.dataset.w)).catch(err => toast('操作失败:' + ((err && err.message) || err))); };
+  titleSlot.onclick = onWebClick;
   ui.actions.onclick = onWebClick;
   ui.toolbar.onclick = onWebClick;
   const msg = it.loading ? `<div class="pv-miss"><span class="spin"></span>&nbsp; 正在内嵌打开…</div>`
