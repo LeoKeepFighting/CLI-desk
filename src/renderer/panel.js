@@ -90,14 +90,19 @@ function closePanel() {
   if (!anim) { finish(); return; }
   el.classList.add('panel-out');
   if (api.qlViewAnim) api.qlViewAnim(anim);
+  // 面板框 .22s 淡出完，但网页滑出是 300ms——view 的隐藏要等网页动画结束，否则滑出被截断
+  const t0 = Date.now();
+  const CLOSE_TOTAL = 330;
   const fin = ev => {
     if (ev && ev.animationName !== 'panel-out') return; // 子元素动画的 animationend 会冒泡
     el.removeEventListener('animationend', fin);
     clearTimeout(t);
     if (panel.open) return; // 动画途中被重新打开：新流程已接管，不收起
-    finish();
+    const wait = CLOSE_TOTAL - (Date.now() - t0);
+    if (wait > 0) setTimeout(() => { if (!panel.open) finish(); }, wait);
+    else finish();
   };
-  const t = setTimeout(fin, 360); // 兜底：animationend 没来也收（panel-out .3s + 余量）
+  const t = setTimeout(fin, CLOSE_TOTAL + 80); // 兜底：animationend 没来也收
   el.addEventListener('animationend', fin);
 }
 
