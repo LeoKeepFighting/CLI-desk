@@ -1120,14 +1120,14 @@ function settingsModal() {
     </div>
     <div class="field">
       <div class="field-label">手机远程（局域网）</div>
-      <label class="check-row"><input type="checkbox" id="s-remote" ${c.remoteEnabled ? 'checked' : ''}><span>允许同一局域网的手机查看会话并回复<div class="field-hint">手机同局域网扫码即用；重启 cli-desk 不用重扫。「重新生成 token」会把已配对手机全部踢下线，需要重扫。</span></label>
-      <div id="s-remote-panel" style="display:none;margin-top:10px;">
-        <img id="s-remote-qr" width="180" height="180" alt="配对二维码" style="background:#fff;border-radius:8px;padding:6px;">
-        <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
-          <div id="s-remote-url" style="flex:1;font-size:12px;word-break:break-all;"></div>
-          <button class="btn btn-ghost" id="s-remote-copy">复制</button>
+      <label class="check-row"><input type="checkbox" id="s-remote" ${c.remoteEnabled ? 'checked' : ''}><span>允许同一局域网的手机查看会话并回复<div class="field-hint">手机同局域网扫码即用；重启 cli-desk 不用重扫。「重新生成 token」会把已配对手机全部踢下线，需要重扫。</div></span></label>
+      <div id="s-remote-panel" style="display:none;margin-top:12px;">
+        <img id="s-remote-qr" width="180" height="180" alt="配对二维码" style="display:block;background:#fff;border-radius:8px;padding:6px;">
+        <div style="display:flex;align-items:stretch;gap:8px;margin-top:10px;">
+          <div id="s-remote-url" style="flex:1;min-width:0;font-size:12px;line-height:1.5;word-break:break-all;padding:6px 8px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-3);"></div>
+          <button class="btn btn-secondary" id="s-remote-copy" style="flex:none;">复制</button>
         </div>
-        <button class="btn btn-ghost" id="s-remote-regen" style="margin-top:8px;">重新生成 token</button>
+        <button class="btn btn-secondary" id="s-remote-regen" style="margin-top:8px;">重新生成 token</button>
       </div>
     </div>
     <div class="field">
