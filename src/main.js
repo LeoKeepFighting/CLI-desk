@@ -984,7 +984,9 @@ app.on('will-quit', () => { if (egoHelper.proc) try { egoHelper.proc.kill(); } c
 
 // ---------- 速览窗内嵌 view（WebContentsView）----------
 const { createQlViews } = require('./ql-views');
+const { slotToViewBounds, easeSwift, interpolateRect } = require('./ql-geometry');
 let qlViews = null;
+let qlAnimTimer = null;
 function ensureQlViews() {
   if (!qlViews && win) qlViews = createQlViews({ win, emit: ev => { try { win.webContents.send('ql:event', ev); } catch { } } });
   return qlViews;
@@ -994,6 +996,25 @@ ipcMain.on('ql:view-bounds', (_e, { tabId, rect }) => { const q = ensureQlViews(
 ipcMain.on('ql:view-show', (_e, { tabId, visible }) => { const q = ensureQlViews(); if (q) q.setVisible(tabId, visible); });
 ipcMain.on('ql:view-nav', (_e, { tabId, n }) => { const q = ensureQlViews(); if (q) q.nav(tabId, n); });
 ipcMain.handle('ql:view-close', (_e, { tabId }) => { const q = ensureQlViews(); if (q) q.close(tabId); });
+// 开/关面板动画：渲染进程发一次 {action, tabId, from, to}（窗口相对 DIP），主进程 220ms 按帧插值，
+// 与 CSS panel-in/panel-out 同一条 cubic-bezier（ql-geometry.easeSwift）；新请求即取消旧插值。
+ipcMain.on('ql:view-anim', (_e, { action, tabId, from, to }) => {
+  const q = ensureQlViews();
+  if (!q || !tabId || !from || !to) return;
+  if (qlAnimTimer) { clearInterval(qlAnimTimer); qlAnimTimer = null; }
+  const size = win.getContentSize();
+  const a = slotToViewBounds(from, size);
+  const b = slotToViewBounds(to, size);
+  q.setBounds(tabId, a); // 起跑位与 CSS 动画起点一致
+  qlDiag('[view-anim] ' + action + ' tab=' + tabId);
+  const t0 = Date.now();
+  const D = 220;
+  qlAnimTimer = setInterval(() => {
+    const t = Math.min(1, (Date.now() - t0) / D);
+    q.setBounds(tabId, interpolateRect(a, b, easeSwift(t)));
+    if (t >= 1) { clearInterval(qlAnimTimer); qlAnimTimer = null; }
+  }, 16);
+});
 
 // ---------- agent 窗口自动认领 ----------
 // agent 用 ego-browser CLI 在同一个 ego 实例里开页面：每个任务空间对应一个（初始隐藏的）顶层窗口，

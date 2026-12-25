@@ -182,6 +182,7 @@ function qlRememberUrl(url) {
 // ---------------- 网页的面板 ----------------
 // 用户网页标签：外壳同 ego 版；内容区只是 .web-slot 占位，真正的画面是浮在 DOM 之上的 WebContentsView
 function qlShowView(it) {
+  const wasOpen = panel.open; // 只有"面板从关到开"才滑入；面板已开的标签切换不滑
   const ui = openPanel(it.kind, {
     onResize: qlPlace,
     onClose: () => { api.qlViewShow({ tabId: it.id, visible: false }); },
@@ -207,7 +208,12 @@ function qlShowView(it) {
     : it.error ? `<div class="pv-miss">${esc(it.error)}</div>` : '';
   ui.body.innerHTML = `<div class="web-slot">${msg}</div>`;
   qlObserveSlot();
-  if (!ql.covered) { qlPlace(); api.qlViewShow({ tabId: it.id, visible: true }); }
+  if (!ql.covered) {
+    const r = wasOpen ? null : qlSlotRect();
+    if (r) api.qlViewAnim({ action: 'open', tabId: it.id, from: { x: r.x + 14, y: r.y, width: r.width, height: r.height }, to: r });
+    else qlPlace();
+    api.qlViewShow({ tabId: it.id, visible: true });
+  }
 }
 function qlSyncPanelHead(it, ui) {
   const n = (ui && ui.name) || document.querySelector('#side-panel .pv-name');
@@ -267,6 +273,18 @@ function qlSyncBounds(it) {
   const r = slot.getBoundingClientRect();
   if (!r.width || !r.height) return;
   api.qlViewBounds({ tabId: it.id, rect: { x: r.left, y: r.top, width: r.width, height: r.height } });
+}
+// 槽位布局矩形：临时去掉 #side-panel 的 animation，避开 panel-in/panel-out 的 translateX(14px) 对 getBoundingClientRect 的干扰
+function qlSlotRect() {
+  const el = $('#side-panel');
+  const slot = el.querySelector('.web-slot');
+  if (!slot) return null;
+  const prev = el.style.animation;
+  el.style.animation = 'none';
+  const r = slot.getBoundingClientRect();
+  el.style.animation = prev;
+  if (!r.width || !r.height) return null;
+  return { x: r.left, y: r.top, width: r.width, height: r.height };
 }
 let qlSlotRO = null;
 function qlObserveSlot() {
@@ -348,6 +366,14 @@ document.querySelector('#side-panel').addEventListener('auxclick', e => {
 const syncToggle = () => $('#btn-ego').classList.toggle('on', panel.open);
 panel.onOpened = () => { qlRenderTabs(); requestAnimationFrame(syncToggle); };
 panel.onNew = qlNewStart;
+// 关闭动画：有活动 view 标签才滑出（from=槽位，to=右移 14px，与 panel-out 的 translateX 同量）
+panel.onCloseAnim = () => {
+  const it = qlActive();
+  if (!it || !isWebTab(it)) return null;
+  const r = qlSlotRect();
+  if (!r) return null;
+  return { action: 'close', tabId: it.id, from: r, to: { x: r.x + 14, y: r.y, width: r.width, height: r.height } };
+};
 panel.onClosed = () => { ql.bgOpen = false; for (const x of ql.items) { if (isWebTab(x)) api.qlViewShow({ tabId: x.id, visible: false }); else if (isNative(x) && x.hwnd) api.qlShow(x.hwnd, false); } syncToggle(); };
 // 后台浮层在标签栏正下方 = 网页覆盖窗的区域：view / 原生窗口都永远盖在 DOM 上面，浮层开着时
 // 先把活动覆盖窗藏起来（和模态框的 covered 逻辑同款），否则浮层"开了也看不见"

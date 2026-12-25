@@ -55,6 +55,7 @@ function openPanel(kind, hooks = {}) {
     panel.max = false;
     applyPanelWidth(savedPanelWidth());
     el.classList.remove('hidden');
+    el.classList.remove('panel-out'); // 关闭动画途中重开：取消 panel-out
     $('#panel-resizer').classList.remove('hidden');
     $('#workspace').classList.add('panel-open');
   }
@@ -70,17 +71,34 @@ function openPanel(kind, hooks = {}) {
 
 function closePanel() {
   if (!panel.open) return;
-  if (panel.hooks.onClose) panel.hooks.onClose();
+  // 有活动 view 标签：面板与网页一起滑出（CSS panel-out + 主进程按帧插值 bounds），动画结束才真正收起
+  const anim = panel.onCloseAnim ? panel.onCloseAnim() : null;
+  if (!anim && panel.hooks.onClose) panel.hooks.onClose();
   panel.open = false;
   panel.kind = null;
   panel.hooks = {};
   const el = $('#side-panel');
-  el.classList.add('hidden');
-  el.innerHTML = '';
-  $('#panel-resizer').classList.add('hidden');
-  $('#workspace').classList.remove('panel-open');
-  if (panel.onClosed) panel.onClosed();
-  tabs.get(activeId)?.term.focus();
+  const finish = () => {
+    el.classList.add('hidden');
+    el.classList.remove('panel-out');
+    el.innerHTML = '';
+    $('#panel-resizer').classList.add('hidden');
+    $('#workspace').classList.remove('panel-open');
+    if (panel.onClosed) panel.onClosed();
+    tabs.get(activeId)?.term.focus();
+  };
+  if (!anim) { finish(); return; }
+  el.classList.add('panel-out');
+  if (api.qlViewAnim) api.qlViewAnim(anim);
+  const fin = ev => {
+    if (ev && ev.animationName !== 'panel-out') return; // 子元素动画的 animationend 会冒泡
+    el.removeEventListener('animationend', fin);
+    clearTimeout(t);
+    if (panel.open) return; // 动画途中被重新打开：新流程已接管，不收起
+    finish();
+  };
+  const t = setTimeout(fin, 260); // 兜底：animationend 没来也收
+  el.addEventListener('animationend', fin);
 }
 
 function togglePanelMax() {
