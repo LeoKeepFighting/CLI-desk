@@ -306,6 +306,17 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
     };
   }
 
+  // M1:比较键=渲染层/托盘实际消费的字段(各 state+门禁)。pid/since/health 不入键——
+  // since 每次探针成功都刷新、health 含连接池遥测抖动,入键则稳态永不"不变",
+  // 门控形同虚设;将来新消费者要读别的字段,必须同步加进键,否则变化被静默吞掉。
+  let lastEmittedKey = null;
+  function emit(s) {
+    const k = JSON.stringify([s.strata.state, s.hindsight.state, s.clash.state, s.gateReady, s.gateReason]);
+    if (!onEvent || k === lastEmittedKey) return;
+    lastEmittedKey = k;
+    onEvent(s);
+  }
+
   // 确保某服务在跑:确定 down 才 spawn(unknown 可能是收养/探针超时,fail-open 先等),
   // 轮询到 up;超时 → error。启动期间状态保持 starting,启动中的重复调用复用同一个 promise。
   const inflight = {};
@@ -317,7 +328,7 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
         if (spawned) return;
         spawned = true;
         state[which].state = 'starting';
-        if (onEvent) onEvent(snapshot());
+        emit(snapshot());
         try {
           // configFor(which) 给 strata 传"生效模型"的 run config 路径;不传/返回空维持 STRATA_CFG
           const { file, args, opts } = launchArgs(which, configFor ? configFor(which) : undefined);
@@ -354,7 +365,7 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
   async function refresh() {
     await Promise.all(WHICH.map(probe));
     const s = snapshot();
-    if (onEvent) onEvent(s);
+    emit(s);
     return s;
   }
 

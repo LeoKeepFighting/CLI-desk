@@ -61,6 +61,26 @@ test('manager: 两服务 up → gateReady true, gateReason ""', async () => {
   assert.strictEqual(s.gateReason, '');
 });
 
+test('manager refresh: 稳态不重发 onEvent(M1)', async () => {
+  let emits = 0;
+  const opts = { strata: () => STRATA_READY, hindsight: () => HINDSIGHT_READY };
+  const m = services.createManager({ fetchImpl: fakeFetch(opts), onEvent: () => { emits++; } });
+  await m.refresh(); await m.refresh(); await m.refresh();
+  assert.strictEqual(emits, 1); // 首必发(渲染层要初始状态),此后稳态零发
+});
+
+test('manager refresh: 状态变必发、health 抖动不发(M1)', async () => {
+  let emits = 0;
+  const opts = { strata: () => STRATA_READY, hindsight: () => HINDSIGHT_READY };
+  const m = services.createManager({ fetchImpl: fakeFetch(opts), onEvent: () => { emits++; } });
+  await m.refresh();
+  opts.strata = () => ({ ...STRATA_READY, tick: 99 });      // health 变、state 仍 up:不发
+  await m.refresh();
+  opts.strata = () => ({ status: 'ok', loaded: false });    // up→starting:必发
+  await m.refresh();
+  assert.strictEqual(emits, 2);
+});
+
 test('manager: strata down 时 sequence 先起 strata 再起 hindsight', async () => {
   const spawned = [];
   const spawnedSet = new Set();
