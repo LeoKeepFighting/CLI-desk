@@ -1621,10 +1621,9 @@ function strataPanelHTML(d) {
   const verTxt = (engV || v.controlInstalled || v.controlRunning) ? `引擎 ${engV || '—'} · ${ctlTxt}` : '';
   // 版本行放在更新区下面(不占头部)
   const verDiv = verTxt ? `<div class="svc-sub" style="margin:2px 0 6px">${esc(verTxt)}</div>` : '';
+  // 启停按钮已移除:侧边栏服务行的开关控制(确认框在主进程 svc:stop)
   const head = `<div class="svc-head"><span class="svc-title">Strata</span>
-    <span class="svc-sub">${esc((d.metrics && d.metrics.engine && d.metrics.engine.model) || '')}</span>
-    <button class="btn btn-secondary" data-svc-start="strata">启动</button>
-    <button class="btn btn-secondary" data-svc-stop="strata">停止</button></div>`;
+    <span class="svc-sub">${esc((d.metrics && d.metrics.engine && d.metrics.engine.model) || '')}</span></div>`;
   // 更新区只在 Windows 渲染;state 是全局会话状态(sessions:get 带回 platform)
   const upd = (state && state.platform === 'win32') ? strataUpdateHTML(d.update) : '';
   if (!d.metrics || d.metrics.error) return head + upd + verDiv + `<div class="svc-log">${esc((d.metrics && d.metrics.error) || '服务未运行')}</div>`;
@@ -1647,21 +1646,56 @@ function strataPanelHTML(d) {
   return head + upd + verDiv + stateDiv + grid + table + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
+// 相对时间:"刚刚/x 分钟前/x 小时前/x 天前";解析不了 → '—'
+function relTime(iso) {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return '—';
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  if (s < 60) return '刚刚';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+  if (s < 86400) return Math.floor(s / 3600) + ' 小时前';
+  return Math.floor(s / 86400) + ' 天前';
+}
+function fmtUptime(sec) {
+  if (sec == null) return '—';
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600);
+  if (d) return `${d} 天 ${h} 小时`;
+  if (h) return h + ' 小时';
+  return Math.max(1, Math.floor(sec / 60)) + ' 分钟';
+}
 function hindsightPanelHTML(d) {
-  const head = `<div class="svc-head"><span class="svc-title">Hindsight</span><span class="svc-sub">记忆服务</span>
-    <button class="btn btn-secondary" data-svc-start="hindsight">启动</button>
-    <button class="btn btn-secondary" data-svc-stop="hindsight">停止</button></div>`;
+  const head = `<div class="svc-head"><span class="svc-title">Hindsight</span><span class="svc-sub">记忆服务</span></div>`;
   if (!d.health || d.health.error) return head + `<div class="svc-log">${esc((d.health && d.health.error) || '服务未运行')}</div>`;
   const h = d.health;
+  // 提取队列 = 各库 stats 的 pending/failed 之和;任何一库 stats 缺失就整格 '—'(优雅降级)
+  const stats = Array.isArray(d.bankStats) ? d.bankStats : [];
+  const okStats = stats.length > 0 && stats.every(x => x && !x.error);
+  const pending = okStats ? stats.reduce((a, x) => a + (x.pending_operations || 0), 0) : null;
+  const failed = okStats ? stats.reduce((a, x) => a + (x.failed_operations || 0), 0) : null;
   const grid = `<div class="svc-grid">
     ${svcTile('状态', h.status === 'healthy' ? '健康' : esc(h.status || ''), '数据库 ' + esc(h.database || ''))}
     ${svcTile('连接池占用', (h.db_pool_in_use != null ? h.db_pool_in_use : '—') + ' / ' + (h.db_pool_max || '—'), '空闲 ' + (h.db_pool_idle != null ? h.db_pool_idle : '—'))}
+    ${svcTile('API 版本', esc((d.version && d.version.api_version) || '—'), '')}
+    ${svcTile('运行时长', fmtUptime(d.uptime_s), d.uptime_s == null ? '收养实例或刚重启' : '本进程拉起以来')}
+    ${svcTile('提取队列', pending == null ? '—' : pending + ' 排队', failed == null ? '' : '失败 ' + failed)}
   </div>`;
   const list = Array.isArray(d.banks) ? d.banks : (d.banks && Array.isArray(d.banks.banks) ? d.banks.banks : null);
   const banks = list && list.length
-    ? `<table class="svc-table"><thead><tr><th>记忆库</th></tr></thead><tbody>${list.map(b => `<tr><td>${esc(b.name || b.id || b)}</td></tr>`).join('')}</tbody></table>`
+    ? `<div class="svc-sec">记忆库</div><table class="svc-table"><thead><tr><th>记忆库</th><th>记忆条数</th><th>文档</th><th>最近活动</th></tr></thead><tbody>${list.map((b, i) => {
+        const st = stats[i] && !stats[i].error ? stats[i] : null;
+        const facts = b.fact_count != null ? b.fact_count : (st && st.total_nodes != null ? st.total_nodes : '—');
+        const docs = st && st.total_documents != null ? st.total_documents : '—';
+        return `<tr><td>${esc(b.name || b.bank_id || b.id || b)}</td><td>${facts}</td><td>${docs}</td><td>${relTime(b.last_write_at || b.last_document_at)}</td></tr>`;
+      }).join('')}</tbody></table>`
     : '';
-  return head + grid + banks + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
+  // 最近会话:sessions 为 null(接口缺/失败)时整块不渲染
+  let sess = '';
+  if (d.sessions && Array.isArray(d.sessions.items)) {
+    const rows = d.sessions.items.map(it =>
+      `<tr><td>${esc(String(it.title || it.session_id || it.id || '—'))}</td><td>${relTime(it.updated_at || it.started_at || it.created_at || '')}</td></tr>`).join('');
+    sess = `<div class="svc-sec">最近会话(${esc(d.sessions.bank || '')})</div><table class="svc-table"><thead><tr><th>会话</th><th>更新</th></tr></thead><tbody>${rows || '<tr><td colspan="2">暂无会话</td></tr>'}</tbody></table>`;
+  }
+  return head + grid + banks + sess + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
 // ---- Clash 状态栏 + 管理面板(侧边栏,项目列表下方) ----
@@ -1997,17 +2031,7 @@ $('#btn-stop').addEventListener('click', async () => {
 setInterval(refreshClashMini, 5000);
 
 function bindSvcButtons() {
-  document.querySelectorAll('[data-svc-stop]').forEach(b => { b.onclick = async () => {
-    const r = await api.svcStop(b.dataset.svcStop);
-    if (r && r.ok === false && r.reason === 'tasks') toast('Strata 正在生成或有排队任务,请等它结束后再停');
-    else toast(r && r.ok ? '已停止' : '停止失败');
-    svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
-  }; });
-  document.querySelectorAll('[data-svc-start]').forEach(b => { b.onclick = async () => {
-    toast('启动中,模型加载可能需要一两分钟…');
-    await api.svcStart(b.dataset.svcStart);
-    svcState = await api.svcGet(); renderSvcNav(); applySvcGate();
-  }; });
+  // 面板启停按钮已移除(侧边栏开关接管),这里只剩更新区按钮
   document.querySelectorAll('[data-strata-check]').forEach(b => { b.onclick = async () => {
     const r = await api.strataUpdateCheck();
     if (r && !r.ok && r.reason === 'busy') toast('更新操作进行中,请稍候');

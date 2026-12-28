@@ -798,6 +798,7 @@ body.col-resizing iframe { pointer-events: none; }
 .switch.busy { opacity: .45; cursor: default; }
 .switch.busy::after { animation: svc-pulse 1s infinite alternate; }
 @keyframes svc-pulse { from { opacity: 1; } to { opacity: .4; } }
+.svc-sec { font-size: 11px; color: var(--text-4); text-transform: uppercase; letter-spacing: .05em; margin: 12px 0 4px; }
 /* 模型选择浮窗(clash panel 同风格:白底、圆角、popover 阴影、分节线) */
 .svc-pop { position: absolute; left: 8px; right: 8px; top: calc(100% + 4px); z-index: 30; background: var(--surface-3); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-popover); overflow: hidden; cursor: default; }
 .svc-pop-head { display: flex; align-items: center; padding: 8px 12px 6px; font-size: 11px; color: var(--text-4); }
