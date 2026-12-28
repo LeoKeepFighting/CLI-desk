@@ -803,10 +803,11 @@ body.col-resizing iframe { pointer-events: none; }
 .svc-pop { position: absolute; left: 8px; right: 8px; top: calc(100% + 4px); z-index: 30; background: var(--surface-3); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow-popover); overflow: hidden; cursor: default; }
 .svc-pop-head { display: flex; align-items: center; padding: 8px 12px 6px; font-size: 11px; color: var(--text-4); }
 .svc-pop-head .hint { margin-left: auto; }
-.svc-pop-item { display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: grab; border-top: 1px solid var(--border); }
+.svc-pop-item { display: flex; align-items: center; gap: 8px; padding: 7px 12px; cursor: pointer; border-top: 1px solid var(--border); }
 .svc-pop-item:hover { background: var(--hover-soft); }
 .svc-pop-item.selected { background: var(--selected); }
-.svc-pop-item.dragging { opacity: .4; }
+.svc-pop-item.dragging { opacity: .4; cursor: grabbing; }
+.svc-pop-item.grabbing { cursor: grabbing; background: var(--hover); }
 .svc-pop-item.dragover { border-top: 2px solid #4a9eff; }
 .svc-pop-grip { color: var(--text-4); font-size: 12px; flex: none; }
 .svc-pop-info { flex: 1; min-width: 0; }

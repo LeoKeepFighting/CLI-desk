@@ -1409,6 +1409,8 @@ function updateSvcRows() {
   $('#svcd-strata').className = 'svc-dot ' + (SVC_DOT[st] || 'gray');
   const on = st === 'up' || st === 'starting';
   $('#svc-sw-strata').className = 'switch' + (on ? ' on' : '') + (svcPending.strata ? ' busy' : '');
+  // 审查 M1:引擎起来了浮窗还开着 → 收掉(浮窗只在停止状态下有意义)
+  if (on && modelPop.open) { modelPop.open = false; closeModelPop(); }
   // 模型按钮:引擎运行/过渡中禁用(浮窗与文字在模型任务里接)
   const mb = $('#svc-model-btn');
   mb.classList.toggle('disabled', on || !!svcPending.strata);
@@ -1475,9 +1477,14 @@ function activeModelId() {
   if (!c) return '';
   return c.activeId || (c.configs && c.configs.length ? c.configs[0].id : '');
 }
+function activeModelName() {
+  const c = modelPop.cache, id = activeModelId();
+  const m = c && Array.isArray(c.configs) && c.configs.find(x => x.id === id);
+  return (m && (m.name || m.id)) || id || '';
+}
 function renderModelBtnText() {
   const el = $('#svc-model-txt');
-  if (el) el.textContent = activeModelId() || '模型';
+  if (el) el.textContent = activeModelName() || '模型';
 }
 async function toggleModelPop() {
   modelPop.open = !modelPop.open;
@@ -1490,15 +1497,17 @@ function closeModelPop() {
   if (p) p.remove();
 }
 function renderModelPop() {
+  if (!modelPop.open) return; // 审查 M2:点选/拖放的 await 窗口里被点外部关闭后,不让浮窗复活
   closeModelPop();
   const row = $('#svc-nav .svc-row[data-svc="strata"]');
   const c = modelPop.cache;
   if (!row || !c) return;
   const act = activeModelId();
+  // 条目默认不可拖(点击=选中);长按 400ms 才武装 draggable 进入拖动(见 bindModelPopItems)
   const items = (c.configs || []).map((m, i) => `
-    <div class="svc-pop-item${m.id === act ? ' selected' : ''}" draggable="true" data-id="${esc(m.id)}">
+    <div class="svc-pop-item${m.id === act ? ' selected' : ''}" draggable="false" data-id="${esc(m.id)}">
       <span class="svc-pop-grip">⠿</span>
-      <span class="svc-pop-info"><span class="nm">${esc(m.id)}</span>${m.ctx ? `<br><span class="meta">ctx ${esc(m.ctx)}</span>` : ''}</span>
+      <span class="svc-pop-info"><span class="nm">${esc(m.name || m.id)}</span>${m.ctx ? `<br><span class="meta">ctx ${esc(m.ctx)}</span>` : ''}</span>
       ${i === 0 ? `<span class="svc-pop-tag">${m.id === act ? '默认+选中' : '默认'}</span>` : ''}
       <span class="svc-pop-radio"></span>
     </div>`).join('');
@@ -1506,23 +1515,46 @@ function renderModelPop() {
   pop.id = 'svc-pop';
   pop.className = 'svc-pop';
   pop.innerHTML = `
-    <div class="svc-pop-head"><span>选择模型</span><span class="hint">拖动排序 · 点选生效</span></div>
+    <div class="svc-pop-head"><span>选择模型</span><span class="hint">长按拖动排序 · 点选生效</span></div>
     ${items || `<div class="svc-pop-empty">未找到模型配置(E:\\Strata\\install)</div>`}
     <div class="svc-pop-foot">停止状态下修改;下次启动生效。顺序即优先级,未选中时用第一名。</div>`;
   row.appendChild(pop);
   bindModelPopItems();
 }
+// 长按拖动:条目默认 draggable=false(点击=选中,光标 pointer);mousedown 起 400ms
+// 计时武装 draggable=true(光标 grabbing)后才允许 HTML5 拖拽。长按后不拖直接松手
+// =取消(不触发选中);真正拖动由 dragstart/dragend 收尾。
+let popDragActive = false;
 function bindModelPopItems() {
   const pop = $('#svc-pop');
   if (!pop) return;
-  let dragId = null;
+  let dragId = null, pressTimer = null;
+  const resetArmed = el => {
+    el.draggable = false; el._popArmed = false; el.classList.remove('grabbing');
+  };
   pop.querySelectorAll('.svc-pop-item').forEach(el => {
     el.addEventListener('click', async () => {
+      if (el._popArmed) { resetArmed(el); return; } // 长按过又松手:取消,不选中
       await api.modelsSet({ selected: el.dataset.id });
       await refreshModelCache(); renderModelPop(); renderModelBtnText();
     });
-    el.addEventListener('dragstart', () => { dragId = el.dataset.id; el.classList.add('dragging'); });
-    el.addEventListener('dragend', () => el.classList.remove('dragging'));
+    el.addEventListener('mousedown', () => {
+      if (pressTimer) clearTimeout(pressTimer);
+      resetArmed(el);
+      pressTimer = setTimeout(() => { el.draggable = true; el._popArmed = true; el.classList.add('grabbing'); }, 400);
+    });
+    el.addEventListener('mouseup', () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } });
+    el.addEventListener('mouseleave', () => {
+      if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+      if (!popDragActive && !el._popArmed) resetArmed(el);
+    });
+    el.addEventListener('dragstart', e => {
+      if (!el.draggable) { e.preventDefault(); return; } // 没长按到:不许拖
+      el._popArmed = false; popDragActive = true; dragId = el.dataset.id; el.classList.add('dragging');
+    });
+    el.addEventListener('dragend', () => {
+      popDragActive = false; dragId = null; resetArmed(el); el.classList.remove('dragging');
+    });
     el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('dragover'); });
     el.addEventListener('dragleave', () => el.classList.remove('dragover'));
     el.addEventListener('drop', async e => {

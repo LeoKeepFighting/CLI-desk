@@ -359,12 +359,12 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
   }
 
   async function sequence() {
-    doLog('sequence: boot auto-start begin');
+    doLog('sequence: manual start begin');
     const s1 = await ensureUp('strata');   // Hindsight 拿 Strata 当提取模型,必须先起
     doLog(`sequence: strata → ${s1.state}`);
     const s2 = await ensureUp('hindsight');
     doLog(`sequence: hindsight → ${s2.state}`);
-    doLog('sequence: boot auto-start done');
+    doLog('sequence: manual start done');
     return refresh();
   }
 

@@ -592,6 +592,17 @@ function svcLog(msg) {
     fs.appendFileSync(SVC_LOG_FILE, `[${new Date().toISOString()}] ${msg}\n`);
   } catch { /* 日志失败不影响主流程 */ }
 }
+// ---------- 模型选择(浮窗):run config 扫描 + 顺序/选中持久化 ----------
+// run config 与 strata setup 同处(E:\Strata\install);启动时 launchArgs 按生效模型取路径。
+// 审查 M6:定义放在 svcManager 之前——configFor 闭包引用 activeModel,不再依赖"仅 IPC 期调用"的顺序侥幸
+const MODEL_INSTALL_DIR = path.dirname(services.STRATA_CFG);
+function activeModel() {
+  const configs = services.scanModelConfigs(MODEL_INSTALL_DIR);
+  return {
+    configs,
+    active: services.resolveActiveModel(configs, config.modelOrder, config.modelSelected, services.STRATA_CFG),
+  };
+}
 // Hindsight 由本进程 spawn 的时间戳(面板运行时长用;收养/重启 CLI-desk 后为 null → 显示"—")
 let hsSpawnedByUsAt = null;
 const svcManager = services.createManager({
@@ -744,16 +755,6 @@ async function svcDetail(which) {
 }
 ipcMain.handle('svc:detail', (_e, which) => svcDetail(which));
 
-// ---------- 模型选择(浮窗):run config 扫描 + 顺序/选中持久化 ----------
-// run config 与 strata setup 同处(E:\Strata\install);启动时 launchArgs 按生效模型取路径。
-const MODEL_INSTALL_DIR = path.dirname(services.STRATA_CFG);
-function activeModel() {
-  const configs = services.scanModelConfigs(MODEL_INSTALL_DIR);
-  return {
-    configs,
-    active: services.resolveActiveModel(configs, config.modelOrder, config.modelSelected, services.STRATA_CFG),
-  };
-}
 ipcMain.handle('models:get', () => {
   const { configs, active } = activeModel();
   return { configs: services.orderedModels(configs, config.modelOrder), order: config.modelOrder, selected: config.modelSelected, activeId: active.id };
