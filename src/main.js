@@ -1035,17 +1035,28 @@ function buildState() {
 }
 ipcMain.handle('sessions:get', () => buildState());
 
+// M2:全量指纹(KB 级,精确)——没变不广播,渲染层免 no-op 全量重绘。
+// 取全量 JSON 哈希而非选字段:防主题/项目/配置变化被吞。
+let lastStateHash = null;
+function pushState() {
+  const s = buildState();
+  const h = crypto.createHash('sha1').update(JSON.stringify(s)).digest('hex');
+  if (h === lastStateHash) { perf.sessionsNoop++; return; }
+  lastStateHash = h; perf.sessionsBroadcasts++;
+  send('sessions:update', s);
+}
+
 let watchTimer = null;
 function startWatch() {
   try {
     fs.watch(scanner.PROJECTS_DIR, { recursive: true }, (_ev, file) => {
       if (file && !String(file).endsWith('.jsonl')) return;
       clearTimeout(watchTimer);
-      watchTimer = setTimeout(() => send('sessions:update', buildState()), 1200);
+      watchTimer = setTimeout(pushState, 1200);
     });
   } catch (e) {
     // 目录不存在等情况：退化为定时刷新
-    setInterval(() => send('sessions:update', buildState()), 10000);
+    setInterval(pushState, 10000);
   }
 }
 
