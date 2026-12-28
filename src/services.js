@@ -247,7 +247,7 @@ function launchArgs(which, configPath) {
 
 const WHICH = ['strata', 'hindsight', 'clash'];
 
-function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat, probePortImpl, onEvent, log } = {}) {
+function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat, probePortImpl, configFor, onEvent, log } = {}) {
   const doSpawn = spawn || defaultSpawn;
   const doKill = killTree || defaultKillTree;
   const doKillImages = killImages || defaultKillImages;
@@ -311,7 +311,8 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
         state[which].state = 'starting';
         if (onEvent) onEvent(snapshot());
         try {
-          const { file, args, opts } = launchArgs(which);
+          // configFor(which) 给 strata 传"生效模型"的 run config 路径;不传/返回空维持 STRATA_CFG
+          const { file, args, opts } = launchArgs(which, configFor ? configFor(which) : undefined);
           doLog(`spawn ${which}: ${file} ${args.join(' ')}`);
           const p = doSpawn(file, args, opts);
           state[which].pid = (p && p.pid) || null;

@@ -44,6 +44,8 @@ const DEFAULT_CONFIG = {
   remoteEnabled: false,   // 手机远程 sidecar 开关
   remoteToken: '',        // 配对 token（生成一次持久化，跨重启稳定）
   remotePort: 38231,      // sidecar 默认端口
+  modelOrder: [],         // 模型浮窗拖动顺序（run config id 数组；空=按扫描序）
+  modelSelected: '',      // 显式选中的模型 id；空=用排序后第一名
 };
 let config = { ...DEFAULT_CONFIG };
 try { config = { ...DEFAULT_CONFIG, ...JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) }; } catch { }
@@ -590,7 +592,20 @@ function svcLog(msg) {
     fs.appendFileSync(SVC_LOG_FILE, `[${new Date().toISOString()}] ${msg}\n`);
   } catch { /* 日志失败不影响主流程 */ }
 }
-const svcManager = services.createManager({ onEvent: s => { send('svc:status', s); rebuildTrayMenu(); }, log: svcLog });
+// Hindsight 由本进程 spawn 的时间戳(面板运行时长用;收养/重启 CLI-desk 后为 null → 显示"—")
+let hsSpawnedByUsAt = null;
+const svcManager = services.createManager({
+  onEvent: s => { send('svc:status', s); rebuildTrayMenu(); },
+  log: svcLog,
+  // strata 的 --config 跟随"生效模型"(浮窗选择);其余服务返回 undefined 维持缺省
+  configFor: w => (w === 'strata' ? activeModel().active.path : undefined),
+  // 与 services.defaultSpawn 同参数(detached/stdio ignore/windowsHide),只多一个记录点
+  spawn: (file, args, opts) => {
+    const r = spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: true, ...(opts || {}) });
+    if (String(args).join(' ').toLowerCase().includes('hindsight')) hsSpawnedByUsAt = Date.now();
+    return r;
+  },
+});
 
 // ---------- 系统托盘 ----------
 // 关闭窗口 = 收进托盘(应用/引擎/会话都留后台),退出只能从托盘菜单;
@@ -657,7 +672,9 @@ function createTray() {
 }
 
 ipcMain.handle('svc:get', () => svcManager.snapshot());
-ipcMain.handle('svc:start', (_e, which) => svcManager.start(which));
+// 启动 = 手动:开 strata 走序列(先 strata 后 hindsight——hindsight 拿 strata 当提取模型);
+// 单独起 hindsight 只剩"失败重试"一个入口(渲染层控制)。
+ipcMain.handle('svc:start', (_e, which) => (which === 'strata' ? svcManager.sequence() : svcManager.start(which)));
 ipcMain.handle('svc:stop', async (_e, which) => {
   // 只检查 Strata 是否忙(生成中或有排队);终端活动不算,否则聊天时永远停不了。
   let busy = false;
@@ -666,6 +683,15 @@ ipcMain.handle('svc:stop', async (_e, which) => {
     busy = services.isStrataBusy(await res.json());
   } catch { /* 指标拿不到按不忙处理(fail-open) */ }
   if (busy) return { ok: false, reason: 'tasks', count: 1 };
+  // 停 Strata 会级联停 Hindsight、打断生成中的对话——确认框把关(与"更新 Strata"确认同款)
+  if (which === 'strata') {
+    const r = await dialog.showMessageBox(BrowserWindow.getAllWindows()[0], {
+      type: 'question', title: '停止 Strata', buttons: ['停止', '取消'], defaultId: 1, cancelId: 1,
+      message: '停止 Strata?',
+      detail: '会级联停止 Hindsight,正在生成的对话会中断。',
+    });
+    if (r.response !== 0) return { ok: false, reason: 'canceled' };
+  }
   return svcManager.stop(which).then(() => ({ ok: true }));
 });
 
@@ -684,8 +710,9 @@ async function svcDetail(which) {
     } catch (err) { return { error: String((err && err.message) || err) }; }
   };
   if (which === 'strata') {
+    // 日志路径跟随"生效模型"的 run config(不再是硬编码 STRATA_CFG)
     let logPath = '';
-    try { logPath = String((readJsonObj(services.STRATA_CFG) || {}).log || ''); } catch { }
+    try { logPath = String((readJsonObj(activeModel().active.path) || {}).log || ''); } catch { }
     return {
       metrics: await fetchJson('http://127.0.0.1:8080/metrics'),
       status: await fetchJson('http://127.0.0.1:8080/status'),
@@ -694,13 +721,49 @@ async function svcDetail(which) {
       update: { checking: strataUpdate.checking, check: strataUpdate.check, checkError: strataUpdate.checkError, checkTime: strataUpdate.checkTime, updating: strataUpdate.updating, output: strataUpdate.output, result: strataUpdate.result, progress: strataUpdate.progress, stage: strataUpdate.stage },
     };
   }
+  // 记忆服务详情:健康/库列表照旧,新增版本、每库统计、最近会话、运行时长(全部可降级)
+  const banks = await fetchJson('http://127.0.0.1:8888/v1/default/banks');
+  const bankList = banks && Array.isArray(banks.banks) ? banks.banks : [];
+  const bankStats = await Promise.all(bankList.map(b =>
+    fetchJson(`http://127.0.0.1:8888/v1/default/banks/${encodeURIComponent(b.bank_id || b.name || b)}/stats`)));
+  let sessions = null;
+  const firstBank = bankList[0] && (bankList[0].bank_id || bankList[0].name);
+  if (firstBank) {
+    const s = await fetchJson(`http://127.0.0.1:8888/v1/default/banks/${encodeURIComponent(firstBank)}/sessions?limit=5`);
+    if (s && Array.isArray(s.items)) sessions = { bank: firstBank, items: s.items };
+  }
   return {
     health: await fetchJson('http://127.0.0.1:8888/health'),
-    banks: await fetchJson('http://127.0.0.1:8888/v1/default/banks'),
+    banks,
+    version: await fetchJson('http://127.0.0.1:8888/version'),
+    bankStats,
+    sessions,
+    uptime_s: hsSpawnedByUsAt ? Math.round((Date.now() - hsSpawnedByUsAt) / 1000) : null,
     log: services.readTail(path.join(services.HINDSIGHT_DIR, 'logs', 'server.log')),
   };
 }
 ipcMain.handle('svc:detail', (_e, which) => svcDetail(which));
+
+// ---------- 模型选择(浮窗):run config 扫描 + 顺序/选中持久化 ----------
+// run config 与 strata setup 同处(E:\Strata\install);启动时 launchArgs 按生效模型取路径。
+const MODEL_INSTALL_DIR = path.dirname(services.STRATA_CFG);
+function activeModel() {
+  const configs = services.scanModelConfigs(MODEL_INSTALL_DIR);
+  return {
+    configs,
+    active: services.resolveActiveModel(configs, config.modelOrder, config.modelSelected, services.STRATA_CFG),
+  };
+}
+ipcMain.handle('models:get', () => {
+  const { configs, active } = activeModel();
+  return { configs: services.orderedModels(configs, config.modelOrder), order: config.modelOrder, selected: config.modelSelected, activeId: active.id };
+});
+ipcMain.handle('models:set', (_e, patch) => {
+  if (patch && Array.isArray(patch.order)) config.modelOrder = patch.order;
+  if (patch && 'selected' in patch) config.modelSelected = String(patch.selected || '');
+  saveConfig();
+  return { ok: true };
+});
 // 侧边栏引擎状态用:只要 /metrics,轻量的 3 秒轮询
 ipcMain.handle('svc:metrics', async () => {
   try {
@@ -1708,8 +1771,8 @@ app.whenReady().then(() => {
   pruneStatuslineCache();
   watchUsage();
   setInterval(() => send('usage:update', readUsage()), 60000);
-  // 启动序列不阻塞窗口:Strata 就绪后自动起 Hindsight;每 3s 刷新状态推给渲染层
-  svcManager.sequence().catch(() => { });
+  // 手动启动:开机不再自动拉引擎;开 Strata 时才级联起 Hindsight(svc:start strata → sequence)。
+  // 每 3s 刷新状态推给渲染层(终端里起的实例也会被探测收养)。
   setInterval(() => { svcManager.refresh().catch(() => { }); }, 3000);
 });
 app.on('window-all-closed', () => {

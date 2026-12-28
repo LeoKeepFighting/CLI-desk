@@ -391,3 +391,15 @@ test('launchArgs(strata, configPath): 第二参数覆盖 --config', () => {
   assert.ok(r.args.includes('C:\\x\\custom.json'));
   assert.ok(!r.args.includes(services.STRATA_CFG));
 });
+test('manager: start("hindsight") 只 spawn hindsight 不碰 strata', async () => {
+  const spawned = [];
+  let n = 0;
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => STRATA_READY, hindsight: () => refused() }),
+    spawn: (file, args) => { spawned.push(String(args).toLowerCase().includes('hindsight') ? 'hindsight' : 'strata'); return { pid: 1, unref() {} }; },
+    // sleep 瞬时注入 + 真实 5 分钟 deadline 会空转;第 4 次抛错掐断 ensureUp 轮询
+    sleep: async () => { if (++n > 3) throw new Error('loop-cut'); },
+  });
+  await assert.rejects(() => m.start('hindsight'), /loop-cut/);
+  assert.deepStrictEqual(spawned, ['hindsight']);
+});
