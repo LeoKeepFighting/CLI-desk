@@ -1313,7 +1313,7 @@ function removeTick(name) { ticks.delete(name); }
 setInterval(() => {
   if (document.hidden) return;
   const now = Date.now();
-  for (const t of ticks.values()) if (now - t.last >= t.every) { t.last = now; t.fn(); }
+  for (const t of ticks.values()) if (now - t.last >= t.every) { t.last = now; try { t.fn(); } catch (e) { console.error(e); } } // 终审 Minor 3:单任务抛错不拖垮其余任务(恢复旧独立 interval 的隔离性)
 }, 1000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) for (const t of ticks.values()) t.last = 0;
@@ -2111,16 +2111,24 @@ function bindSvcButtons() {
   }; });
 }
 
+let svcPollBusy = false, svcPollDirty = false; // 终审 Minor 2:首拉含 powershell 可能超 2s,防与节拍重入
 async function svcPoll() {
   __perf.svcPoll++;
   const which = svcView;
   if (!which) return;
-  const d = await api.svcDetail(which, svcVersionsTried ? undefined : { withVersions: true });
-  if (svcView !== which) return;
-  if (!svcVersionsTried) { svcVersionsTried = true; if (d) svcVersionsCache = d.versions || null; }
-  else if (which === 'strata' && d) d.versions = svcVersionsCache;
-  $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : hindsightPanelHTML(d);
-  bindSvcButtons();
+  if (svcPollBusy) { svcPollDirty = true; return; } // 切换面板时置脏,在跑的那轮结束后立即补一轮新面板
+  svcPollBusy = true;
+  try {
+    const d = await api.svcDetail(which, svcVersionsTried ? undefined : { withVersions: true });
+    if (svcView !== which) return;
+    if (!svcVersionsTried) { svcVersionsTried = true; if (d) svcVersionsCache = d.versions || null; }
+    else if (which === 'strata' && d) d.versions = svcVersionsCache;
+    $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : hindsightPanelHTML(d);
+    bindSvcButtons();
+  } finally {
+    svcPollBusy = false;
+    if (svcPollDirty) { svcPollDirty = false; svcPoll(); }
+  }
 }
 
 $('#svc-nav').addEventListener('click', e => {
