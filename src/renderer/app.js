@@ -505,7 +505,7 @@ function createTab({ sessionId, cwd, key, title, isNew }) {
     fontSize: state.config.fontSize || 14,
     lineHeight: 1.2,
     cursorBlink: true,
-    scrollback: 10000,
+    scrollback: 3000, // 性能重构 R2:3000 行远超回看需要,renderer 内存大头
     allowProposedApi: true,
     theme: termTheme(),
     windowsPty: { backend: 'conpty' },
@@ -1305,7 +1305,13 @@ document.addEventListener('keydown', e => {
 })();
 
 // ================= 数据 =================
+// R3:与主进程 M2 双保险——完全相同的 state 不重绘(哈希=渲染层收到的完整对象,
+// 含 config/dark,主题与配置变化都会命中"变")
+let lastStateHash = null;
 function applyState(s) {
+  const h = JSON.stringify(s);
+  if (h === lastStateHash) { __perf.applyStateSkips++; return; }
+  lastStateHash = h;
   const paletteChanged = s.config.palette !== state.config.palette || s.dark !== state.dark;
   state = s;
   if (paletteChanged) applyTheme();
