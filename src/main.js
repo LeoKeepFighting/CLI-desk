@@ -602,7 +602,7 @@ const svcManager = services.createManager({
   // 与 services.defaultSpawn 同参数(detached/stdio ignore/windowsHide),只多一个记录点
   spawn: (file, args, opts) => {
     const r = spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: true, ...(opts || {}) });
-    if (String(args).join(' ').toLowerCase().includes('hindsight')) hsSpawnedByUsAt = Date.now();
+    if (services.isHindsightSpawn(args)) hsSpawnedByUsAt = Date.now();
     return r;
   },
 });

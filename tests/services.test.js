@@ -391,6 +391,11 @@ test('launchArgs(strata, configPath): 第二参数覆盖 --config', () => {
   assert.ok(r.args.includes('C:\\x\\custom.json'));
   assert.ok(!r.args.includes(services.STRATA_CFG));
 });
+test('isHindsightSpawn: args 数组含 hindsight 入口才判真(审查 C1:String(args).join 会抛)', () => {
+  assert.strictEqual(services.isHindsightSpawn(['-c', 'from hindsight_api.main import main; main()']), true);
+  assert.strictEqual(services.isHindsightSpawn(['/root/python.exe', '/root/serve/server.py', '--engine', 'strata']), false);
+  assert.strictEqual(services.isHindsightSpawn([]), false);
+});
 test('manager: start("hindsight") 只 spawn hindsight 不碰 strata', async () => {
   const spawned = [];
   let n = 0;
@@ -402,4 +407,17 @@ test('manager: start("hindsight") 只 spawn hindsight 不碰 strata', async () =
   });
   await assert.rejects(() => m.start('hindsight'), /loop-cut/);
   assert.deepStrictEqual(spawned, ['hindsight']);
+});
+test('manager: inflight 启动中 refresh 探到 down 时 snapshot 报 starting(审查 I1:止红黄震荡)', async () => {
+  let gate;
+  const m = services.createManager({
+    fetchImpl: fakeFetch({ strata: () => STRATA_READY, hindsight: () => refused() }),
+    spawn: () => ({ pid: 1, unref() {} }),
+    sleep: () => new Promise(r => { gate = r; }), // 卡住 ensureUp 轮询,制造 inflight 窗口
+  });
+  const p = m.start('hindsight'); p.catch(() => {});
+  await new Promise(r => setTimeout(r, 20)); // 让首探针+spawn+进入 sleep 发生
+  await m.refresh();                          // 独立探针把 hindsight 写成 down
+  assert.strictEqual(m.snapshot().hindsight.state, 'starting');
+  gate();
 });

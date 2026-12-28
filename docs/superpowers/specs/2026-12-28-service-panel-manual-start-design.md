@@ -53,7 +53,7 @@
   - Strata 行:`状态点 · 名称 · [模型按钮] · [开关]`。模型按钮显示生效模型的 quant 短名 + ▾;运行中(含 starting)加 `.disabled`(灰、not-allowed、tooltip"引擎运行中——停止后才能换模型",点击闪烁提示);停止时点击展开浮窗。
   - Hindsight 行:`状态点 · 名称 · [重试](条件显示) · 状态文字`。文字:Strata 停 → "跟随 Strata"(灰点);Strata 起 + hs starting → "启动中…"(黄);up → "运行中"(绿);down/error/unknown 且 Strata up → "启动失败"(红)+ 重试按钮。
 - 开关交互:开 → 立即切 starting 态(开关禁用、点变黄),后台 `svc:start`;关 → 弹确认(见下)后切 stopping 态,后台 `svc:stop`;状态以 3 秒轮询推回为准,本地不做乐观翻转(避免探测滞后造成闪烁)。
-- 确认框:主进程 `dialog.showMessageBox`(与现有"更新 Strata"确认同款),文案"停止 Strata?会级联停止 Hindsight,正在生成的对话会中断"。取消 → 什么都不动;确定 → 先走忙检查(busy 则 toast"引擎正在生成,稍后再停"并中止)。
+- 确认框:主进程 `dialog.showMessageBox`(与现有"更新 Strata"确认同款),文案"停止 Strata?会级联停止 Hindsight,正在生成的对话会中断"。**忙检查先行**(审查后定稿):busy 时直接 toast"引擎正在生成,稍后再停",不弹无法执行的框;不忙才弹确认框,取消 → 什么都不动。
 - 模型浮窗:锚在 Strata 行下方(侧边栏内,`position:absolute`),clash panel 同风格(白底、圆角、`--shadow-popover`、分节线)。列表项:拖柄 ⠿ + 名称/quant·ctx + 第一名"默认"标签 + 选中 radio;HTML5 draggable 实现排序;点条目 = 选中;点外部关闭。排序/选中改动即时写 `modelOrder`/`modelSelected`(IPC 到主进程 saveConfig)。
 - 浮窗 foot 文案:"停止状态下修改;下次启动生效。顺序即优先级,未选中时用第一名。"
 

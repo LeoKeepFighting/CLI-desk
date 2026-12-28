@@ -1442,9 +1442,15 @@ async function onStrataSwitch() {
     if (!modelPop.cache) await refreshModelCache();
     if (modelPop.cache && !(modelPop.cache.configs || []).length) toast('未找到模型配置,按默认配置启动');
     toast('启动中,模型加载可能需要一两分钟…');
-    const r = await api.svcStart('strata'); // sequence:strata 就绪后级联起 hindsight
-    if (r && r.strata && r.strata.state === 'error') toast('启动失败,到 Strata 面板看日志');
-    else if (r && r.strata && r.strata.state === 'down') toast('启动超时,再点一次重试');
+    try {
+      const r = await api.svcStart('strata'); // sequence:strata 就绪后级联起 hindsight
+      if (r && r.strata && r.strata.state === 'error') toast('启动失败,到 Strata 面板看日志');
+      else if (r && r.strata && r.strata.state === 'down') toast('启动超时,再点一次重试');
+    } finally {
+      // 审查 C3:转移结束就解锁,不等轮询——error 态渲染层可能永远收不到(manager 不发事件),
+      // 否则开关永久卡 busy,而 toast 还叫用户"再点一次"
+      svcPending.strata = false; updateSvcRows();
+    }
   }
   svcState = await api.svcGet(); updateSvcRows(); applySvcGate(); renderClashBar();
 }
@@ -1646,8 +1652,9 @@ function strataPanelHTML(d) {
   return head + upd + verDiv + stateDiv + grid + table + `<pre class="svc-log">${esc(d.log || '')}</pre>`;
 }
 
-// 相对时间:"刚刚/x 分钟前/x 小时前/x 天前";解析不了 → '—'
-function relTime(iso) {
+// ISO 字符串相对时间:"刚刚/x 分钟前/x 小时前/x 天前";解析不了 → '—'
+// (审查 C2:不能叫 relTime——顶部已有 relTime(ms) 收 epoch 毫秒,同名会互相覆盖)
+function relTimeIso(iso) {
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return '—';
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
@@ -1685,14 +1692,14 @@ function hindsightPanelHTML(d) {
         const st = stats[i] && !stats[i].error ? stats[i] : null;
         const facts = b.fact_count != null ? b.fact_count : (st && st.total_nodes != null ? st.total_nodes : '—');
         const docs = st && st.total_documents != null ? st.total_documents : '—';
-        return `<tr><td>${esc(b.name || b.bank_id || b.id || b)}</td><td>${facts}</td><td>${docs}</td><td>${relTime(b.last_write_at || b.last_document_at)}</td></tr>`;
+        return `<tr><td>${esc(b.name || b.bank_id || b.id || b)}</td><td>${facts}</td><td>${docs}</td><td>${relTimeIso(b.last_write_at || b.last_document_at)}</td></tr>`;
       }).join('')}</tbody></table>`
     : '';
   // 最近会话:sessions 为 null(接口缺/失败)时整块不渲染
   let sess = '';
   if (d.sessions && Array.isArray(d.sessions.items)) {
     const rows = d.sessions.items.map(it =>
-      `<tr><td>${esc(String(it.title || it.session_id || it.id || '—'))}</td><td>${relTime(it.updated_at || it.started_at || it.created_at || '')}</td></tr>`).join('');
+      `<tr><td>${esc(String(it.title || it.session_id || it.id || '—'))}</td><td>${relTimeIso(it.last_event_at || it.updated_at || it.created_at || '')}</td></tr>`).join('');
     sess = `<div class="svc-sec">最近会话(${esc(d.sessions.bank || '')})</div><table class="svc-table"><thead><tr><th>会话</th><th>更新</th></tr></thead><tbody>${rows || '<tr><td colspan="2">暂无会话</td></tr>'}</tbody></table>`;
   }
   return head + grid + banks + sess + `<pre class="svc-log">${esc(d.log || '')}</pre>`;

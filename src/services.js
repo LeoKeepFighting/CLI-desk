@@ -203,6 +203,9 @@ function orderedModels(configs, order) {
   return out;
 }
 
+// spawn 参数里是否 hindsight 入口(main.js 记录拉起时间用;审查 C1:String(args).join 不存在)
+function isHindsightSpawn(args) { return String(args).includes('hindsight'); }
+
 // 生效模型(B 语义):selected 有效 → 它;否则排序后第一名;都不行 → fallbackPath(id 为 null)。
 function resolveActiveModel(configs, order, selected, fallbackPath) {
   const hit = configs.find(c => c.id === selected);
@@ -289,9 +292,14 @@ function createManager({ spawn, killTree, killImages, fetchImpl, sleep, netstat,
             : `${SERVICES[which].name} 未启动`;
       }
     }
+    // 审查 I1:ensureUp 在飞(inflight)期间,3s refresh 的独立探针可能把状态写回 down——
+    // 上报时映射回 starting,止住 UI 红黄震荡;门禁语义不变(starting/down 都拦)
+    const reported = which => (inflight[which] && state[which].state === 'down'
+      ? { ...state[which], state: 'starting' }
+      : { ...state[which] });
     return {
-      strata: { ...state.strata },
-      hindsight: { ...state.hindsight },
+      strata: reported('strata'),
+      hindsight: reported('hindsight'),
       clash: { ...state.clash },
       gateReady,
       gateReason,
@@ -477,4 +485,4 @@ function runStrataUpdate(args, { spawnImpl, killTreeImpl, env, timeoutMs = 90000
   });
 }
 
-module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, strataCli, parseUpdateCheck, updateAvailable, runStrataUpdate, localVersions, scanModelConfigs, orderedModels, resolveActiveModel };
+module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, strataCli, parseUpdateCheck, updateAvailable, runStrataUpdate, localVersions, scanModelConfigs, orderedModels, resolveActiveModel, isHindsightSpawn };
