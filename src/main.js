@@ -9,6 +9,34 @@ const pty = require('node-pty');
 const scanner = require('./scanner');
 const services = require('./services');
 
+// ---------- 崩溃捕获 ----------
+// 2026-12-28 11:30 主进程 exit 1 退出但堆栈无存档(无窗口启动 stderr 丢弃,
+// 默认报错弹窗文本不落盘)。这里把 uncaughtException/unhandledRejection 落盘
+// 到 logs/cli-desk-crash.log,然后照旧弹窗并退出(与原默认行为一致:弹窗→exit 1)。
+const CRASH_LOG = path.join(__dirname, '..', 'logs', 'cli-desk-crash.log');
+function crashLog(kind, err) {
+  const detail = err && err.stack ? err.stack : String(err);
+  try {
+    fs.mkdirSync(path.dirname(CRASH_LOG), { recursive: true });
+    fs.appendFileSync(CRASH_LOG, '[' + new Date().toISOString() + '] ' + kind + '\n' + detail + '\n');
+  } catch { }
+}
+function handleFatal(kind, err) {
+  crashLog(kind, err);
+  try {
+    dialog.showMessageBoxSync({
+      type: 'error',
+      title: '主进程错误(已记录)',
+      message: '主进程发生未捕获错误,堆栈已写入 logs\\cli-desk-crash.log',
+      detail: String((err && err.message) || err),
+    });
+  } catch { }
+  app.exit(1);
+}
+process.on('uncaughtException', (err) => handleFatal('uncaughtException', err));
+process.on('unhandledRejection', (reason) =>
+  handleFatal('unhandledRejection', reason instanceof Error ? reason : new Error('Unhandled rejection: ' + String(reason))));
+
 // ---------- 配置 ----------
 // 应用名决定配置目录（%APPDATA%CLI-desk）。从旧名字升级上来时，把旧配置搬过来一次。
 const LEGACY_USERDATA = ['Claude 会话台'];
