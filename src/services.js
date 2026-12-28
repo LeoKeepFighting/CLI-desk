@@ -169,16 +169,60 @@ function parseEnvBat(file) {
   return out;
 }
 
+// ---------- 模型 run config 扫描/选择(服务面板模型浮窗) ----------
+// E:\Strata\install 下每份 strata-<id>.json 是一个模型的 run config(strata setup 写入,
+// `strata launch` 装新模型时生成)。坏 JSON/非 strata-*.json 文件跳过不抛。
+function scanModelConfigs(installDir) {
+  let names = [];
+  try { names = fs.readdirSync(installDir); } catch { return []; }
+  const out = [];
+  for (const name of names.slice().sort()) {
+    const m = /^strata-(.+)\.json$/.exec(name);
+    if (!m) continue;
+    let j = null;
+    try { j = JSON.parse(fs.readFileSync(path.join(installDir, name), 'utf8')); } catch { continue; }
+    if (!j || typeof j !== 'object') continue;
+    const args = Array.isArray(j.args) ? j.args : [];
+    let ctx = '';
+    const i = args.indexOf('--max-context');
+    if (i >= 0 && Number(args[i + 1]) > 0) ctx = Math.round(Number(args[i + 1]) / 1024) + 'k';
+    out.push({ id: m[1], path: path.join(installDir, name), name: String(j.model_name || m[1]), ctx });
+  }
+  return out;
+}
+
+// 排序:order 里存在且未重复的 id 按 order 顺序在前;order 未覆盖的新发现按扫描序追加在尾。
+function orderedModels(configs, order) {
+  const byId = new Map(configs.map(c => [c.id, c]));
+  const used = new Set();
+  const out = [];
+  for (const id of (order || [])) {
+    if (byId.has(id) && !used.has(id)) { out.push(byId.get(id)); used.add(id); }
+  }
+  for (const c of configs) if (!used.has(c.id)) out.push(c);
+  return out;
+}
+
+// 生效模型(B 语义):selected 有效 → 它;否则排序后第一名;都不行 → fallbackPath(id 为 null)。
+function resolveActiveModel(configs, order, selected, fallbackPath) {
+  const hit = configs.find(c => c.id === selected);
+  if (hit) return { id: hit.id, path: hit.path };
+  const first = orderedModels(configs, order)[0];
+  if (first) return { id: first.id, path: first.path };
+  return { id: null, path: fallbackPath };
+}
+
 // 启动参数(对象形态):{ file, args, opts }
 // hindsight 用 pythonw.exe(GUI 子系统,永不创建控制台)直接跑模块入口,
 // 绕开 cmd.exe 在 electron 环境下被 Windows Terminal 接管弹出窗口的问题;
 // env.bat 变量 spawn 时解析注入,日志用打开的 fd 接住(等价于原来的 >> server.log 2>&1)。
-function launchArgs(which) {
+// strata 的 configPath 可选:服务面板按"生效模型"传入,缺省维持 STRATA_CFG。
+function launchArgs(which, configPath) {
   if (which === 'strata') {
     const root = activeControlRoot();
     return {
       file: path.join(root, 'python', 'python.exe'),
-      args: [path.join(root, 'serve', 'server.py'), '--engine', 'strata', '--config', STRATA_CFG, '--port', String(SERVICES.strata.port)],
+      args: [path.join(root, 'serve', 'server.py'), '--engine', 'strata', '--config', configPath || STRATA_CFG, '--port', String(SERVICES.strata.port)],
       opts: undefined,
     };
   }
@@ -432,4 +476,4 @@ function runStrataUpdate(args, { spawnImpl, killTreeImpl, env, timeoutMs = 90000
   });
 }
 
-module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, strataCli, parseUpdateCheck, updateAvailable, runStrataUpdate, localVersions };
+module.exports = { SERVICES, WHICH, CLASH, CLASH_EXE, CLASH_IMAGES, parsePidFromNetstat, probeHealth, probePort, readTail, createManager, proxyEnvFor, strataActive, hindsightOrphan, parseEnvBat, launchArgs, isStrataBusy, termActive, STRATA_CFG, HINDSIGHT_DIR, strataCli, parseUpdateCheck, updateAvailable, runStrataUpdate, localVersions, scanModelConfigs, orderedModels, resolveActiveModel };

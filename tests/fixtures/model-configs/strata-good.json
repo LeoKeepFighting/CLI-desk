@@ -1,0 +1,1 @@
+{"model_name": "qwen4-35b-a3b-ud-q4_k_xl", "args": ["--max-context", "262144", "--kv", "int8"], "log": "x.log"}

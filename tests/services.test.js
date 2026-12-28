@@ -364,3 +364,30 @@ test('runStrataUpdate: 超时按进程树杀(taskkill /T /F 语义),不是只 ch
   assert.strictEqual(r.error, 'timeout');
   assert.deepStrictEqual(killed, [4321]);
 });
+
+test('scanModelConfigs: 跳过坏 JSON 与非 strata 文件,name/ctx 解析', () => {
+  const dir = path.join(__dirname, 'fixtures', 'model-configs');
+  const cfgs = services.scanModelConfigs(dir);
+  assert.deepStrictEqual(cfgs.map(c => c.id), ['good', 'noargs']);
+  assert.strictEqual(cfgs[0].name, 'qwen4-35b-a3b-ud-q4_k_xl');
+  assert.strictEqual(cfgs[0].ctx, '256k');
+  assert.strictEqual(cfgs[1].ctx, '');
+  assert.ok(cfgs[0].path.endsWith('strata-good.json'));
+});
+test('orderedModels: order 存在的在前按序,新发现追加在尾', () => {
+  const cfgs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.deepStrictEqual(services.orderedModels(cfgs, ['c', 'gone', 'a']).map(x => x.id), ['c', 'a', 'b']);
+  assert.deepStrictEqual(services.orderedModels(cfgs, []).map(x => x.id), ['a', 'b', 'c']);
+});
+test('resolveActiveModel: 选中有效/选中失效/全空回退', () => {
+  const cfgs = [{ id: 'a', path: 'pa' }, { id: 'b', path: 'pb' }];
+  assert.deepStrictEqual(services.resolveActiveModel(cfgs, ['a', 'b'], 'b', 'fb'), { id: 'b', path: 'pb' });
+  assert.deepStrictEqual(services.resolveActiveModel(cfgs, ['b', 'a'], 'gone', 'fb'), { id: 'b', path: 'pb' });
+  assert.deepStrictEqual(services.resolveActiveModel(cfgs, [], '', 'fb'), { id: 'a', path: 'pa' });
+  assert.deepStrictEqual(services.resolveActiveModel([], [], '', 'fb'), { id: null, path: 'fb' });
+});
+test('launchArgs(strata, configPath): 第二参数覆盖 --config', () => {
+  const r = services.launchArgs('strata', 'C:\\x\\custom.json');
+  assert.ok(r.args.includes('C:\\x\\custom.json'));
+  assert.ok(!r.args.includes(services.STRATA_CFG));
+});
