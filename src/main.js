@@ -633,8 +633,12 @@ function activeModel() {
 }
 // Hindsight 由本进程 spawn 的时间戳(面板运行时长用;收养/重启 CLI-desk 后为 null → 显示"—")
 let hsSpawnedByUsAt = null;
+// ---------- 性能计数(P2,测量用;开销可忽略,无常驻副作用) ----------
+// sessionsBroadcasts/sessionsNoop 由 M2(pushState)自增,其余此处各点自增。
+const perf = { svcStatusEmitted: 0, trayRebuilds: 0, sessionsBroadcasts: 0, sessionsNoop: 0, svcDetailCalls: 0, metricsCalls: 0 };
+ipcMain.handle('perf:stats', () => ({ ...perf, termsOpen: terms.size }));
 const svcManager = services.createManager({
-  onEvent: s => { send('svc:status', s); rebuildTrayMenu(); },
+  onEvent: s => { perf.svcStatusEmitted++; send('svc:status', s); rebuildTrayMenu(); },
   log: svcLog,
   // strata 的 --config 跟随"生效模型"(浮窗选择);其余服务返回 undefined 维持缺省
   configFor: w => (w === 'strata' ? activeModel().active.path : undefined),
@@ -659,6 +663,7 @@ function svcStateLabel(snap, which) {
 
 function rebuildTrayMenu() {
   if (!tray) return;
+  perf.trayRebuilds++;
   const snap = svcManager.snapshot();
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '显示主窗口', click: () => showMainWindow() },
@@ -741,6 +746,7 @@ const strataUpdate = { checking: false, confirming: false, check: null, checkErr
 const updateProxyEnv = () => (svcManager.snapshot().clash.state === 'up' ? services.proxyEnvFor(true) : {});
 
 async function svcDetail(which) {
+  perf.svcDetailCalls++;
   const fetchJson = async url => {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(2500) });
@@ -795,6 +801,7 @@ ipcMain.handle('models:set', (_e, patch) => {
 });
 // 侧边栏引擎状态用:只要 /metrics,轻量的 3 秒轮询
 ipcMain.handle('svc:metrics', async () => {
+  perf.metricsCalls++;
   try {
     const res = await fetch('http://127.0.0.1:8080/metrics', { signal: AbortSignal.timeout(2500) });
     if (!res.ok) return { ok: false, error: 'HTTP ' + res.status };

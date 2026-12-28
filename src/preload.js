@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld('api', {
   onThemeUpdated: cb => ipcRenderer.on('theme:updated', (_e, dark) => cb(dark)),
   setOverlay: (color, symbolColor) => ipcRenderer.send('window:overlay', color, symbolColor),
   svcGet: () => ipcRenderer.invoke('svc:get'),
+  perfStats: () => ipcRenderer.invoke('perf:stats'),
   svcStart: which => ipcRenderer.invoke('svc:start', which),
   svcStop: which => ipcRenderer.invoke('svc:stop', which),
   svcDetail: which => ipcRenderer.invoke('svc:detail', which),

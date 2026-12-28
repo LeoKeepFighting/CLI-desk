@@ -2,6 +2,8 @@
 /* global Terminal, FitAddon, Unicode11Addon, WebglAddon, icon, hydrateIcons */
 
 const $ = s => document.querySelector(s);
+// 性能计数(P2,测量用):DevTools console 读 __perf;主进程侧 api.perfStats()
+window.__perf = { strataMini: 0, clashMini: 0, tree: 0, svcPoll: 0, renderAll: 0, applyStateSkips: 0 };
 
 let state = { sessions: [], extraProjects: [], config: {}, claudePath: null, home: '', userName: '', dark: false };
 let search = '';
@@ -374,6 +376,7 @@ function renderFoot(projects) {
 let strataMini = null; // 最近一次 /metrics 数据；null = 拿不到（Strata 没起）
 const fmtK = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? Math.round(n / 1000) + 'K' : String(n);
 async function refreshStrataMini() {
+  __perf.strataMini++;
   try {
     const r = await api.strataMetrics();
     strataMini = r && r.ok ? r.data : null;
@@ -487,7 +490,7 @@ function renderTabs() {
   }
 }
 
-function renderAll() { renderTree(); renderTabs(); renderHome(); renderStrataMini(); }
+function renderAll() { __perf.renderAll++; renderTree(); renderTabs(); renderHome(); renderStrataMini(); }
 
 // ================= 终端 =================
 function createTab({ sessionId, cwd, key, title, isNew }) {
@@ -1355,7 +1358,7 @@ function acBootLog(m) {
   refreshStrataMini();
   setInterval(refreshStrataMini, 3000);
   // 每分钟刷新一次"x 分钟前"和问候语
-  setInterval(() => { renderTree(); if (!activeId) renderHome(); }, 60000);
+  setInterval(() => { __perf.tree++; renderTree(); if (!activeId) renderHome(); }, 60000);
 })();
 
 // ================= 服务(Strata / Hindsight) =================
@@ -1759,6 +1762,7 @@ function pickMainGroup(proxies) {
 function clashGroupTypes() { return ['Selector', 'URLTest', 'Fallback', 'LoadBalance']; }
 
 async function refreshClashMini() {
+  __perf.clashMini++;
   const st = (svcState && svcState.clash) || { state: 'unknown' };
   if (st.state !== 'up') {
     clashMini = { group: null, node: null, delay: null, err: '' };
@@ -2085,6 +2089,7 @@ function bindSvcButtons() {
 }
 
 async function svcPoll() {
+  __perf.svcPoll++;
   const which = svcView;
   if (!which) return;
   const d = await api.svcDetail(which);
