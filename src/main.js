@@ -1049,60 +1049,9 @@ function startWatch() {
   }
 }
 
-// ---------- 额度 ----------
-// Claude Code 会把 rate_limits（5 小时 / 7 天的已用百分比和重置时间）传给状态栏程序。
-// claude-hud 状态栏插件支持把它写成一个 JSON 快照（display.externalUsageWritePath），
-// 这里只读那个文件，不碰登录凭据。
-const HUD_DIR = path.join(os.homedir(), '.claude', 'plugins', 'claude-hud');
-const HUD_CONFIG = path.join(HUD_DIR, 'config.json');
-const DEFAULT_USAGE_PATH = '~/.claude/plugins/claude-hud/usage-snapshot.json';
+// M4:额度通道(watchUsage/usage:*)已删——渲染层零调用点的死代码,git 历史可找回。
+// expandHome 保留:CLAUDE_CONFIG_DIR 展开还在用。
 const expandHome = p => p.replace(/^~(?=$|[\\/])/, os.homedir());
-function hudUsagePath() {
-  if (!fs.existsSync(HUD_DIR)) return null;
-  try {
-    const c = JSON.parse(fs.readFileSync(HUD_CONFIG, 'utf8'));
-    const p = c && c.display && c.display.externalUsageWritePath;
-    return p ? path.normalize(expandHome(String(p).trim())) : '';
-  } catch { return ''; }
-}
-function usageWindow(w) {
-  if (!w) return null;
-  const pct = typeof w.used_percentage === 'number' && isFinite(w.used_percentage) ? Math.max(0, Math.min(100, w.used_percentage)) : null;
-  const resetsAt = w.resets_at ? (Date.parse(w.resets_at) || null) : null;
-  return pct === null && !resetsAt ? null : { pct, resetsAt };
-}
-function readUsage() {
-  const p = hudUsagePath();
-  if (p === null) return { status: 'no-hud' };
-  if (!p) return { status: 'not-configured' };
-  try {
-    const j = JSON.parse(fs.readFileSync(p, 'utf8'));
-    return { status: 'ok', updatedAt: Date.parse(j.updated_at) || null, fiveHour: usageWindow(j.five_hour), sevenDay: usageWindow(j.seven_day) };
-  } catch { return { status: 'waiting' }; }
-}
-let usageWatcher = null, usageTimer = null;
-function watchUsage() {
-  if (usageWatcher) { try { usageWatcher.close(); } catch { } usageWatcher = null; }
-  const p = hudUsagePath();
-  if (!p) return;
-  try {
-    usageWatcher = fs.watch(path.dirname(p), (_ev, file) => {
-      if (file && path.basename(String(file)) !== path.basename(p)) return;
-      clearTimeout(usageTimer);
-      usageTimer = setTimeout(() => send('usage:update', readUsage()), 300);
-    });
-  } catch { }
-}
-ipcMain.handle('usage:get', () => readUsage());
-ipcMain.handle('usage:enable', () => {
-  let c = {};
-  try { c = JSON.parse(fs.readFileSync(HUD_CONFIG, 'utf8')) || {}; } catch { }
-  c.display = { ...(c.display || {}), externalUsageWritePath: DEFAULT_USAGE_PATH };
-  fs.mkdirSync(HUD_DIR, { recursive: true });
-  fs.writeFileSync(HUD_CONFIG, JSON.stringify(c, null, 2) + '\n');
-  watchUsage();
-  return readUsage();
-});
 
 // ---------- 文件预览 ----------
 // 终端里提到的文件可以在右侧面板预览：图片 / PDF 走 ccsfile:// 协议，Markdown / 代码读成文本
@@ -1805,8 +1754,6 @@ app.whenReady().then(() => {
   ensureQlOpsStack(); // 接管桥 CDP 栈（计划② Task 4；getWc 惰性取 qlViews，不依赖 win）
   if (config.remoteEnabled) ensureRemote(); // 手机远程 sidecar（不依赖 win；关窗进托盘后仍存活）
   pruneStatuslineCache();
-  watchUsage();
-  setInterval(() => send('usage:update', readUsage()), 60000);
   // 手动启动:开机不再自动拉引擎;开 Strata 时才级联起 Hindsight(svc:start strata → sequence)。
   // 每 3s 刷新状态推给渲染层(终端里起的实例也会被探测收养)。
   setInterval(() => { svcManager.refresh().catch(() => { }); }, 3000);

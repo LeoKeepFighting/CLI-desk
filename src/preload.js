@@ -14,7 +14,6 @@ contextBridge.exposeInMainWorld('api', {
 
   setConfig: patch => ipcRenderer.invoke('config:set', patch),
   deleteSession: id => ipcRenderer.invoke('session:delete', id),
-  getUsage: () => ipcRenderer.invoke('usage:get'),
   fileResolve: q => ipcRenderer.invoke('file:resolve', q),
   qlViewOpen: opts => ipcRenderer.invoke('ql:view-open', opts),
   qlViewBounds: opts => ipcRenderer.send('ql:view-bounds', opts),
@@ -34,8 +33,6 @@ contextBridge.exposeInMainWorld('api', {
   onFileChanged: cb => ipcRenderer.on('file:changed', (_e, info) => cb(info)),
   showItem: p => ipcRenderer.invoke('shell:showItem', p),
   openExternal: url => ipcRenderer.invoke('shell:openExternal', url, 'system'),
-  enableUsage: () => ipcRenderer.invoke('usage:enable'),
-  onUsageUpdate: cb => ipcRenderer.on('usage:update', (_e, u) => cb(u)),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
   openPath: p => ipcRenderer.invoke('shell:openPath', p),
   readClipboard: () => ipcRenderer.invoke('clipboard:readText'),
