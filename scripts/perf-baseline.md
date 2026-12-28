@@ -31,10 +31,7 @@
 ## 测量方法(前后同口径)
 
 1. **内存**:`powershell -NoProfile -File E:\Workstation\01-apps\CLI-desk\scripts\perf-memory.ps1`(按角色列 WS/Priv+合计)
-2. **CPU**(空闲 30 秒、面板关闭):
-   ```powershell
-   $a=(Get-Process electron|Measure-Object TotalProcessorTime -Sum).Sum; Start-Sleep 30; $b=(Get-Process electron|Measure-Object TotalProcessorTime -Sum).Sum; "CPU seconds/30s: "+[math]::Round(($b-$a).TotalSeconds,2)
-   ```
+2. **CPU**(空闲 30 秒、面板关闭):`powershell -NoProfile -File E:\Workstation\01-apps\CLI-desk\scripts\perf-cpu.ps1`(注意 PS 5.1 的 Measure-Object -Sum 不吃 TimeSpan,脚本内手动加总 TotalSeconds)
 3. **计数**:渲染层 DevTools console 读 `__perf`;主进程 console 读 `api.perfStats().then(console.log)`(含 termsOpen)。T0/T1 各读一次,差值÷间隔分钟=次/分。
 
 ## 改后对照表(Task 8 填写)
