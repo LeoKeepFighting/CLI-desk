@@ -1528,11 +1528,10 @@ function renderModelPop() {
   const c = modelPop.cache;
   if (!row || !c) return;
   const act = activeModelId();
-  // 条目默认不可拖(点击=选中);长按 400ms 才武装 draggable 进入拖动(见 bindModelPopItems)
-  // 样式对齐 clash 节点列表:单行紧凑,选中=行底色高亮;无标签/圆钮(用户 2026-12-28 要求)
+  // 条目默认不可拖(点击=选中并收起浮窗);长按 200ms 才武装 draggable 进入拖动(见 bindModelPopItems)
+  // 样式对齐 clash 节点列表:单行紧凑,选中=行底色高亮;无符号/标签/圆钮/底部提示(用户 2026-12-28 要求)
   const items = (c.configs || []).map(m => `
     <div class="svc-pop-item${m.id === act ? ' selected' : ''}" draggable="false" data-id="${esc(m.id)}">
-      <span class="svc-pop-grip">⠿</span>
       <span class="nm">${esc(m.name || m.id)}</span>
       ${m.ctx ? `<span class="ctx">ctx ${esc(m.ctx)}</span>` : ''}
     </div>`).join('');
@@ -1541,12 +1540,11 @@ function renderModelPop() {
   pop.className = 'svc-pop';
   pop.innerHTML = `
     <div class="svc-pop-head"><span>选择模型</span><span class="hint">长按拖动排序 · 点选生效</span></div>
-    <div class="svc-pop-list">${items || `<div class="svc-pop-empty">未找到模型配置(E:\\Strata\\install)</div>`}</div>
-    <div class="svc-pop-foot">停止状态下修改;下次启动生效。顺序即优先级,未选中时用第一名。</div>`;
+    <div class="svc-pop-list">${items || `<div class="svc-pop-empty">未找到模型配置(E:\\Strata\\install)</div>`}</div>`;
   row.appendChild(pop);
   bindModelPopItems();
 }
-// 长按拖动:条目默认 draggable=false(点击=选中,光标 pointer);mousedown 起 400ms
+// 长按拖动:条目默认 draggable=false(点击=选中并收起,光标 pointer);mousedown 起 200ms
 // 计时武装 draggable=true(光标 grabbing)后才允许 HTML5 拖拽。长按后不拖直接松手
 // =取消(不触发选中);真正拖动由 dragstart/dragend 收尾。
 let popDragActive = false;
@@ -1561,12 +1559,13 @@ function bindModelPopItems() {
     el.addEventListener('click', async () => {
       if (el._popArmed) { resetArmed(el); return; } // 长按过又松手:取消,不选中
       await api.modelsSet({ selected: el.dataset.id });
-      await refreshModelCache(); renderModelPop(); renderModelBtnText();
+      modelPop.open = false; closeModelPop(); // 点选即收起(用户 2026-12-28 要求)
+      await refreshModelCache(); renderModelBtnText();
     });
     el.addEventListener('mousedown', () => {
       if (pressTimer) clearTimeout(pressTimer);
       resetArmed(el);
-      pressTimer = setTimeout(() => { el.draggable = true; el._popArmed = true; el.classList.add('grabbing'); }, 400);
+      pressTimer = setTimeout(() => { el.draggable = true; el._popArmed = true; el.classList.add('grabbing'); }, 200);
     });
     el.addEventListener('mouseup', () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } });
     el.addEventListener('mouseleave', () => {

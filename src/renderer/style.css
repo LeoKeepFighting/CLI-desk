@@ -805,17 +805,15 @@ body.col-resizing iframe { pointer-events: none; }
 .svc-pop-head .hint { margin-left: auto; }
 /* 条目对齐 clash .node-item:单行紧凑、选中=底色高亮;无标签/圆钮(用户 2026-12-28 要求) */
 .svc-pop-list { padding: 3px 5px; }
-.svc-pop-item { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 7px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.svc-pop-item { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 7px; font-size: 12px; color: var(--text-2); cursor: pointer; }
 .svc-pop-item:hover { background: var(--hover-soft); }
 .svc-pop-item.selected { background: var(--selected); color: var(--text-1); font-weight: 500; }
 .svc-pop-item.dragging { opacity: .4; cursor: grabbing; }
 .svc-pop-item.grabbing { cursor: grabbing; background: var(--hover); }
 .svc-pop-item.dragover { outline: 2px solid #4a9eff; outline-offset: -2px; }
-.svc-pop-grip { color: var(--text-4); font-size: 12px; flex: none; }
 .svc-pop-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc-pop-item .ctx { font-size: 11px; color: var(--text-4); flex: none; }
+.svc-pop-item .ctx { font-size: 10px; color: var(--text-4); flex: none; }
 .svc-pop-empty { padding: 10px 12px; font-size: 12px; color: var(--text-4); }
-.svc-pop-foot { padding: 7px 12px; font-size: 10.5px; color: var(--text-4); border-top: 1px solid var(--border); background: var(--hover-soft); }
 #svc-view { height: 100%; overflow: auto; padding: 20px 28px; }
 .svc-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .svc-title { font-size: 16px; font-weight: 600; color: var(--text-1); }
