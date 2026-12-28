@@ -1304,6 +1304,21 @@ document.addEventListener('keydown', e => {
   });
 })();
 
+// ================= 统一节拍(R1) =================
+// 单个 1s 驱动全部周期任务;窗口隐藏(收托盘/最小化)全暂停,恢复立即补跑一轮。
+// pty 数据流与事件驱动 IPC 不经过这里,终端输出与远程 PWA 不受影响。
+const ticks = new Map();
+function addTick(name, fn, everyMs) { ticks.set(name, { fn, every: everyMs, last: Date.now() }); }
+function removeTick(name) { ticks.delete(name); }
+setInterval(() => {
+  if (document.hidden) return;
+  const now = Date.now();
+  for (const t of ticks.values()) if (now - t.last >= t.every) { t.last = now; t.fn(); }
+}, 1000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) for (const t of ticks.values()) t.last = 0;
+});
+
 // ================= 数据 =================
 // R3:与主进程 M2 双保险——完全相同的 state 不重绘(哈希=渲染层收到的完整对象,
 // 含 config/dark,主题与配置变化都会命中"变")
@@ -1362,15 +1377,14 @@ function acBootLog(m) {
   else restore();
   // 引擎状态每 3 秒刷新一次
   refreshStrataMini();
-  setInterval(refreshStrataMini, 3000);
+  addTick('strataMini', refreshStrataMini, 3000);
   // 每分钟刷新一次"x 分钟前"和问候语
-  setInterval(() => { __perf.tree++; renderTree(); if (!activeId) renderHome(); }, 60000);
+  addTick('tree', () => { __perf.tree++; renderTree(); if (!activeId) renderHome(); }, 60000);
 })();
 
 // ================= 服务(Strata / Hindsight) =================
 let svcState = null;
 let svcView = null; // null | 'strata' | 'hindsight'
-let svcPollTimer = null;
 let svcVersionsCache = null;   // M3:开面板首拉一次 versions,之后冻结显示(重开面板重取)
 let svcVersionsTried = false;
 
@@ -1619,9 +1633,9 @@ function openServiceView(which) {
   svcView = which;
   renderSvcNav();
   syncStage();
-  if (svcPollTimer) { clearInterval(svcPollTimer); svcPollTimer = null; }
   svcVersionsCache = null; svcVersionsTried = false;
-  if (which) { svcPoll(); svcPollTimer = setInterval(svcPoll, 2000); }
+  removeTick('svcPoll');
+  if (which) { svcPoll(); addTick('svcPoll', svcPoll, 2000); }
 }
 
 const fmtGB = b => (b / 1e9).toFixed(1);
@@ -2080,7 +2094,7 @@ $('#btn-stop').addEventListener('click', async () => {
   svcState = await api.svcGet(); renderSvcNav(); applySvcGate(); renderClashBar(); renderClashPanel();
 });
 
-setInterval(refreshClashMini, 5000);
+addTick('clashMini', refreshClashMini, 5000);
 
 function bindSvcButtons() {
   // 面板启停按钮已移除(侧边栏开关接管),这里只剩更新区按钮
