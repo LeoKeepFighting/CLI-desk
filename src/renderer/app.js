@@ -1529,19 +1529,19 @@ function renderModelPop() {
   if (!row || !c) return;
   const act = activeModelId();
   // 条目默认不可拖(点击=选中);长按 400ms 才武装 draggable 进入拖动(见 bindModelPopItems)
-  const items = (c.configs || []).map((m, i) => `
+  // 样式对齐 clash 节点列表:单行紧凑,选中=行底色高亮;无标签/圆钮(用户 2026-12-28 要求)
+  const items = (c.configs || []).map(m => `
     <div class="svc-pop-item${m.id === act ? ' selected' : ''}" draggable="false" data-id="${esc(m.id)}">
       <span class="svc-pop-grip">⠿</span>
-      <span class="svc-pop-info"><span class="nm">${esc(m.name || m.id)}</span>${m.ctx ? `<br><span class="meta">ctx ${esc(m.ctx)}</span>` : ''}</span>
-      ${i === 0 ? `<span class="svc-pop-tag">${m.id === act ? '默认+选中' : '默认'}</span>` : ''}
-      <span class="svc-pop-radio"></span>
+      <span class="nm">${esc(m.name || m.id)}</span>
+      ${m.ctx ? `<span class="ctx">ctx ${esc(m.ctx)}</span>` : ''}
     </div>`).join('');
   const pop = document.createElement('div');
   pop.id = 'svc-pop';
   pop.className = 'svc-pop';
   pop.innerHTML = `
     <div class="svc-pop-head"><span>选择模型</span><span class="hint">长按拖动排序 · 点选生效</span></div>
-    ${items || `<div class="svc-pop-empty">未找到模型配置(E:\\Strata\\install)</div>`}
+    <div class="svc-pop-list">${items || `<div class="svc-pop-empty">未找到模型配置(E:\\Strata\\install)</div>`}</div>
     <div class="svc-pop-foot">停止状态下修改;下次启动生效。顺序即优先级,未选中时用第一名。</div>`;
   row.appendChild(pop);
   bindModelPopItems();
