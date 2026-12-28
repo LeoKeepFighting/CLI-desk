@@ -1371,20 +1371,90 @@ function gateSvc() {
 }
 
 const SVC_DOT = { up: 'green', starting: 'yellow', down: 'red', error: 'red', unknown: 'gray' };
-const SVC_LABEL = { up: '运行中', starting: '启动中', down: '已停止', error: '失败', unknown: '异常' };
-
-function renderSvcNav() {
+// ---- 服务行:骨架建一次,状态推送只更新类名/文字(不重建 DOM,免得打断浮窗拖拽) ----
+let svcNavBuilt = false;
+let svcPending = { strata: false }; // false | 'starting' | 'stopping';过渡中开关禁用(连点去抖)
+function buildSvcNav() {
+  const nav = $('#svc-nav');
+  if (!nav || svcNavBuilt) return;
+  svcNavBuilt = true;
+  nav.innerHTML = `
+    <div class="svc-row" data-svc="strata" title="查看 Strata 状态">
+      <span class="svc-dot gray" id="svcd-strata"></span>
+      <span class="svc-name">Strata</span>
+      <span class="svc-model-btn disabled" id="svc-model-btn" title="选择模型"><span class="txt" id="svc-model-txt">模型</span><span class="chev">▾</span></span>
+      <span class="switch" id="svc-sw-strata" title="启动 / 停止 Strata"></span>
+    </div>
+    <div class="svc-row" data-svc="hindsight" title="查看 Hindsight 状态">
+      <span class="svc-dot gray" id="svcd-hindsight"></span>
+      <span class="svc-name">Hindsight</span>
+      <span class="svc-retry" id="svc-retry" style="display:none">重试</span>
+      <span class="svc-state" id="svc-hs-state"></span>
+    </div>`;
+  $('#svc-sw-strata').addEventListener('click', e => { e.stopPropagation(); onStrataSwitch(); });
+  $('#svc-model-btn').addEventListener('click', e => { e.stopPropagation(); onModelBtnClick(); });
+  $('#svc-retry').addEventListener('click', e => { e.stopPropagation(); onHindsightRetry(); });
+}
+function updateSvcRows() {
+  buildSvcNav();
   const nav = $('#svc-nav');
   if (!nav) return;
-  nav.innerHTML = ['strata', 'hindsight'].map(which => {
-    const st = svcState ? svcState[which] : { state: 'unknown' };
-    const name = which === 'strata' ? 'Strata' : 'Hindsight';
-    return `<div class="svc-row${svcView === which ? ' active' : ''}" data-svc="${which}" title="查看 ${name} 状态">
-      <span class="svc-dot ${SVC_DOT[st.state] || 'gray'}"></span>
-      <span class="svc-name">${name}</span>
-      <span class="svc-state">${SVC_LABEL[st.state] || st.state}</span>
-    </div>`;
-  }).join('');
+  const s = svcState || { strata: { state: 'unknown' }, hindsight: { state: 'unknown' } };
+  const st = s.strata.state, hs = s.hindsight.state;
+  // 过渡态落地即解锁(以探测为准,不做乐观翻转)
+  if (svcPending.strata === 'stopping' && (st === 'down' || st === 'error')) svcPending.strata = false;
+  if (svcPending.strata === 'starting' && (st === 'up' || st === 'error')) svcPending.strata = false;
+  nav.querySelectorAll('.svc-row').forEach(r => r.classList.toggle('active', r.dataset.svc === svcView));
+  // Strata:点 + 开关
+  $('#svcd-strata').className = 'svc-dot ' + (SVC_DOT[st] || 'gray');
+  const on = st === 'up' || st === 'starting';
+  $('#svc-sw-strata').className = 'switch' + (on ? ' on' : '') + (svcPending.strata ? ' busy' : '');
+  // 模型按钮:引擎运行/过渡中禁用(浮窗与文字在模型任务里接)
+  const mb = $('#svc-model-btn');
+  mb.classList.toggle('disabled', on || !!svcPending.strata);
+  mb.title = (on || svcPending.strata) ? '引擎运行中 — 停止后才能换模型' : '选择模型';
+  // Hindsight:无开关;Strata 停着=跟随;失败才出重试
+  const strataUp = st === 'up';
+  let hsTxt = '跟随 Strata', showRetry = false, hsDot = 'gray';
+  if (strataUp) {
+    if (hs === 'up') { hsTxt = '运行中'; hsDot = 'green'; }
+    else if (hs === 'starting' || hs === 'unknown') { hsTxt = '启动中…'; hsDot = 'yellow'; }
+    else { hsTxt = '启动失败'; showRetry = true; hsDot = 'red'; }
+  }
+  $('#svcd-hindsight').className = 'svc-dot ' + hsDot;
+  $('#svc-hs-state').textContent = hsTxt;
+  $('#svc-retry').style.display = showRetry ? '' : 'none';
+}
+function renderSvcNav() { updateSvcRows(); }
+async function onStrataSwitch() {
+  if (svcPending.strata) return; // 过渡中一律忽略(连点去抖)
+  const st = svcState ? svcState.strata.state : 'unknown';
+  if (st === 'up' || st === 'starting') {
+    svcPending.strata = 'stopping'; updateSvcRows();
+    const r = await api.svcStop('strata'); // 主进程:忙检查→确认框→级联停
+    if (r && r.ok === false && r.reason === 'tasks') { toast('Strata 正在生成或有排队任务,请等它结束后再停'); svcPending.strata = false; }
+    else if (r && r.ok === false && r.reason === 'canceled') svcPending.strata = false;
+    else if (r && r.ok) toast('已停止');
+    else { toast('停止失败'); svcPending.strata = false; }
+  } else {
+    svcPending.strata = 'starting'; updateSvcRows();
+    toast('启动中,模型加载可能需要一两分钟…');
+    const r = await api.svcStart('strata'); // sequence:strata 就绪后级联起 hindsight
+    if (r && r.strata && r.strata.state === 'error') toast('启动失败,到 Strata 面板看日志');
+    else if (r && r.strata && r.strata.state === 'down') toast('启动超时,再点一次重试');
+  }
+  svcState = await api.svcGet(); updateSvcRows(); applySvcGate(); renderClashBar();
+}
+function onModelBtnClick() {
+  const mb = $('#svc-model-btn');
+  if (!mb.classList.contains('disabled')) return; // 可展开态在模型浮窗任务里接
+  mb.classList.remove('flash'); void mb.offsetWidth; mb.classList.add('flash');
+  setTimeout(() => mb.classList.remove('flash'), 700);
+}
+async function onHindsightRetry() {
+  toast('重新拉起 Hindsight…');
+  await api.svcStart('hindsight');
+  svcState = await api.svcGet(); updateSvcRows(); applySvcGate();
 }
 
 function applySvcGate() {
@@ -1874,6 +1944,7 @@ async function svcPoll() {
 }
 
 $('#svc-nav').addEventListener('click', e => {
+  if (e.target.closest('.svc-model-btn, .switch, .svc-retry')) return; // 开关/模型/重试不切面板
   const row = e.target.closest('.svc-row');
   if (!row) return;
   const which = row.dataset.svc;
