@@ -1365,6 +1365,8 @@ function acBootLog(m) {
 let svcState = null;
 let svcView = null; // null | 'strata' | 'hindsight'
 let svcPollTimer = null;
+let svcVersionsCache = null;   // M3:开面板首拉一次 versions,之后冻结显示(重开面板重取)
+let svcVersionsTried = false;
 
 function svcReady() { return !!(svcState && svcState.gateReady); }
 function gateSvc() {
@@ -1612,6 +1614,7 @@ function openServiceView(which) {
   renderSvcNav();
   syncStage();
   if (svcPollTimer) { clearInterval(svcPollTimer); svcPollTimer = null; }
+  svcVersionsCache = null; svcVersionsTried = false;
   if (which) { svcPoll(); svcPollTimer = setInterval(svcPoll, 2000); }
 }
 
@@ -2092,8 +2095,10 @@ async function svcPoll() {
   __perf.svcPoll++;
   const which = svcView;
   if (!which) return;
-  const d = await api.svcDetail(which);
+  const d = await api.svcDetail(which, svcVersionsTried ? undefined : { withVersions: true });
   if (svcView !== which) return;
+  if (!svcVersionsTried) { svcVersionsTried = true; if (d) svcVersionsCache = d.versions || null; }
+  else if (which === 'strata' && d) d.versions = svcVersionsCache;
   $('#svc-view').innerHTML = which === 'strata' ? strataPanelHTML(d) : hindsightPanelHTML(d);
   bindSvcButtons();
 }

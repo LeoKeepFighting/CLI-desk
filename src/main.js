@@ -745,7 +745,7 @@ const strataUpdate = { checking: false, confirming: false, check: null, checkErr
 // feed 在 GitHub:Clash 在跑才注入代理,否则直连(失败会原样报错进面板)
 const updateProxyEnv = () => (svcManager.snapshot().clash.state === 'up' ? services.proxyEnvFor(true) : {});
 
-async function svcDetail(which) {
+async function svcDetail(which, opts) {
   perf.svcDetailCalls++;
   const fetchJson = async url => {
     try {
@@ -761,7 +761,8 @@ async function svcDetail(which) {
     return {
       metrics: await fetchJson('http://127.0.0.1:8080/metrics'),
       status: await fetchJson('http://127.0.0.1:8080/status'),
-      versions: await services.localVersions(),
+      // M3:localVersions 是 powershell 源头(~50MB/几百 ms)——只在开面板首拉要,2s 轮询不带
+      versions: (opts && opts.withVersions) ? await services.localVersions() : undefined,
       log: logPath ? services.readTail(logPath) : '',
       update: { checking: strataUpdate.checking, check: strataUpdate.check, checkError: strataUpdate.checkError, checkTime: strataUpdate.checkTime, updating: strataUpdate.updating, output: strataUpdate.output, result: strataUpdate.result, progress: strataUpdate.progress, stage: strataUpdate.stage },
     };
@@ -787,7 +788,7 @@ async function svcDetail(which) {
     log: services.readTail(path.join(services.HINDSIGHT_DIR, 'logs', 'server.log')),
   };
 }
-ipcMain.handle('svc:detail', (_e, which) => svcDetail(which));
+ipcMain.handle('svc:detail', (_e, which, opts) => svcDetail(which, opts));
 
 ipcMain.handle('models:get', () => {
   const { configs, active } = activeModel();

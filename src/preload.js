@@ -47,7 +47,7 @@ contextBridge.exposeInMainWorld('api', {
   perfStats: () => ipcRenderer.invoke('perf:stats'),
   svcStart: which => ipcRenderer.invoke('svc:start', which),
   svcStop: which => ipcRenderer.invoke('svc:stop', which),
-  svcDetail: which => ipcRenderer.invoke('svc:detail', which),
+  svcDetail: (which, opts) => ipcRenderer.invoke('svc:detail', which, opts),
   modelsGet: () => ipcRenderer.invoke('models:get'),
   modelsSet: patch => ipcRenderer.invoke('models:set', patch),
   strataMetrics: () => ipcRenderer.invoke('svc:metrics'),
