@@ -1413,6 +1413,7 @@ function updateSvcRows() {
   const mb = $('#svc-model-btn');
   mb.classList.toggle('disabled', on || !!svcPending.strata);
   mb.title = (on || svcPending.strata) ? '引擎运行中 — 停止后才能换模型' : '选择模型';
+  renderModelBtnText(); // 只读缓存,不重建浮窗 DOM(拖拽不被 3s 轮询打断)
   // Hindsight:无开关;Strata 停着=跟随;失败才出重试
   const strataUp = st === 'up';
   let hsTxt = '跟随 Strata', showRetry = false, hsDot = 'gray';
@@ -1438,6 +1439,8 @@ async function onStrataSwitch() {
     else { toast('停止失败'); svcPending.strata = false; }
   } else {
     svcPending.strata = 'starting'; updateSvcRows();
+    if (!modelPop.cache) await refreshModelCache();
+    if (modelPop.cache && !(modelPop.cache.configs || []).length) toast('未找到模型配置,按默认配置启动');
     toast('启动中,模型加载可能需要一两分钟…');
     const r = await api.svcStart('strata'); // sequence:strata 就绪后级联起 hindsight
     if (r && r.strata && r.strata.state === 'error') toast('启动失败,到 Strata 面板看日志');
@@ -1447,10 +1450,94 @@ async function onStrataSwitch() {
 }
 function onModelBtnClick() {
   const mb = $('#svc-model-btn');
-  if (!mb.classList.contains('disabled')) return; // 可展开态在模型浮窗任务里接
-  mb.classList.remove('flash'); void mb.offsetWidth; mb.classList.add('flash');
-  setTimeout(() => mb.classList.remove('flash'), 700);
+  if (mb.classList.contains('disabled')) { // 引擎运行中:闪一下提示,不展开
+    mb.classList.remove('flash'); void mb.offsetWidth; mb.classList.add('flash');
+    setTimeout(() => mb.classList.remove('flash'), 700);
+    return;
+  }
+  toggleModelPop();
 }
+// ---- 模型浮窗:扫 run config、拖动排序、点选;顺序/选中持久化在主进程 config.json ----
+const modelPop = { open: false, cache: null }; // cache = 最近一次 models:get 结果
+async function refreshModelCache() {
+  try { modelPop.cache = await api.modelsGet(); } catch { modelPop.cache = null; }
+  return modelPop.cache;
+}
+// 生效模型 id = 选中(有效)或排序后第一名(resolveActiveModel 同款语义,activeId 已由主进程算好)
+function activeModelId() {
+  const c = modelPop.cache;
+  if (!c) return '';
+  return c.activeId || (c.configs && c.configs.length ? c.configs[0].id : '');
+}
+function renderModelBtnText() {
+  const el = $('#svc-model-txt');
+  if (el) el.textContent = activeModelId() || '模型';
+}
+async function toggleModelPop() {
+  modelPop.open = !modelPop.open;
+  if (modelPop.open) { await refreshModelCache(); renderModelPop(); }
+  else closeModelPop();
+  renderModelBtnText();
+}
+function closeModelPop() {
+  const p = $('#svc-pop');
+  if (p) p.remove();
+}
+function renderModelPop() {
+  closeModelPop();
+  const row = $('#svc-nav .svc-row[data-svc="strata"]');
+  const c = modelPop.cache;
+  if (!row || !c) return;
+  const act = activeModelId();
+  const items = (c.configs || []).map((m, i) => `
+    <div class="svc-pop-item${m.id === act ? ' selected' : ''}" draggable="true" data-id="${esc(m.id)}">
+      <span class="svc-pop-grip">⠿</span>
+      <span class="svc-pop-info"><span class="nm">${esc(m.id)}</span>${m.ctx ? `<br><span class="meta">ctx ${esc(m.ctx)}</span>` : ''}</span>
+      ${i === 0 ? `<span class="svc-pop-tag">${m.id === act ? '默认+选中' : '默认'}</span>` : ''}
+      <span class="svc-pop-radio"></span>
+    </div>`).join('');
+  const pop = document.createElement('div');
+  pop.id = 'svc-pop';
+  pop.className = 'svc-pop';
+  pop.innerHTML = `
+    <div class="svc-pop-head"><span>选择模型</span><span class="hint">拖动排序 · 点选生效</span></div>
+    ${items || `<div class="svc-pop-empty">未找到模型配置(E:\\Strata\\install)</div>`}
+    <div class="svc-pop-foot">停止状态下修改;下次启动生效。顺序即优先级,未选中时用第一名。</div>`;
+  row.appendChild(pop);
+  bindModelPopItems();
+}
+function bindModelPopItems() {
+  const pop = $('#svc-pop');
+  if (!pop) return;
+  let dragId = null;
+  pop.querySelectorAll('.svc-pop-item').forEach(el => {
+    el.addEventListener('click', async () => {
+      await api.modelsSet({ selected: el.dataset.id });
+      await refreshModelCache(); renderModelPop(); renderModelBtnText();
+    });
+    el.addEventListener('dragstart', () => { dragId = el.dataset.id; el.classList.add('dragging'); });
+    el.addEventListener('dragend', () => el.classList.remove('dragging'));
+    el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('dragover'); });
+    el.addEventListener('dragleave', () => el.classList.remove('dragover'));
+    el.addEventListener('drop', async e => {
+      e.preventDefault(); el.classList.remove('dragover');
+      const toId = el.dataset.id;
+      if (!dragId || dragId === toId) return;
+      const ids = (modelPop.cache.configs || []).map(m => m.id);
+      const from = ids.indexOf(dragId);
+      ids.splice(ids.indexOf(toId), 0, ids.splice(from, 1)[0]);
+      dragId = null;
+      await api.modelsSet({ order: ids });
+      await refreshModelCache(); renderModelPop(); renderModelBtnText();
+    });
+  });
+}
+// 点浮窗和模型按钮以外收起(按钮自身 stopPropagation,不会走到这)
+document.addEventListener('click', e => {
+  if (modelPop.open && !e.target.closest('#svc-pop, #svc-model-btn')) {
+    modelPop.open = false; closeModelPop();
+  }
+});
 async function onHindsightRetry() {
   toast('重新拉起 Hindsight…');
   await api.svcStart('hindsight');
@@ -1944,7 +2031,7 @@ async function svcPoll() {
 }
 
 $('#svc-nav').addEventListener('click', e => {
-  if (e.target.closest('.svc-model-btn, .switch, .svc-retry')) return; // 开关/模型/重试不切面板
+  if (e.target.closest('.svc-model-btn, .switch, .svc-retry, .svc-pop')) return; // 开关/模型/重试/浮窗不切面板
   const row = e.target.closest('.svc-row');
   if (!row) return;
   const which = row.dataset.svc;
@@ -1952,6 +2039,7 @@ $('#svc-nav').addEventListener('click', e => {
 });
 
 renderSvcNav();
+refreshModelCache().then(renderModelBtnText); // 模型按钮文字/浮窗数据启动即取一次
 renderClashBar();
 api.svcGet().then(s => { svcState = s; renderSvcNav(); applySvcGate(); renderClashBar(); });
 api.onSvcStatus(s => { svcState = s; renderSvcNav(); applySvcGate(); renderClashBar(); });
