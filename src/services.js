@@ -186,7 +186,8 @@ function scanModelConfigs(installDir) {
     let ctx = '';
     const i = args.indexOf('--max-context');
     if (i >= 0 && Number(args[i + 1]) > 0) ctx = Math.round(Number(args[i + 1]) / 1024) + 'k';
-    out.push({ id: m[1], path: path.join(installDir, name), name: String(j.model_name || m[1]), ctx });
+    // 显示名优先 display_name(strata 收编自定义模型时写的人类可读名,如 "Qwen4 Uncensored v6 Q4_K_M"),否则 model_name/文件名干
+    out.push({ id: m[1], path: path.join(installDir, name), name: String(j.display_name || j.model_name || m[1]), ctx });
   }
   return out;
 }

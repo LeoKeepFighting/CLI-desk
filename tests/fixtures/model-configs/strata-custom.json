@@ -1,0 +1,1 @@
+{"model_name": "qwen4-35b-a3b-custom-qwen4-uncensored-v6-q4-k-m", "display_name": "Qwen4 Uncensored v6 Q4_K_M", "custom": true, "base_family": "qwen4-35b-a3b", "base_model": "Ultra", "args": ["--max-context", "131072", "--kv", "int8", "--ple-io", "direct"]}

@@ -385,14 +385,17 @@ test('runStrataUpdate: 超时按进程树杀(taskkill /T /F 语义),不是只 ch
   assert.deepStrictEqual(killed, [4321]);
 });
 
-test('scanModelConfigs: 跳过坏 JSON 与非 strata 文件,name/ctx 解析', () => {
+test('scanModelConfigs: 跳过坏 JSON 与非 strata 文件,name/ctx 解析;显示名优先 display_name', () => {
   const dir = path.join(__dirname, 'fixtures', 'model-configs');
   const cfgs = services.scanModelConfigs(dir);
-  assert.deepStrictEqual(cfgs.map(c => c.id), ['good', 'noargs']);
-  assert.strictEqual(cfgs[0].name, 'qwen4-35b-a3b-ud-q4_k_xl');
-  assert.strictEqual(cfgs[0].ctx, '256k');
-  assert.strictEqual(cfgs[1].ctx, '');
-  assert.ok(cfgs[0].path.endsWith('strata-good.json'));
+  assert.deepStrictEqual(cfgs.map(c => c.id), ['custom', 'good', 'noargs']);
+  assert.strictEqual(cfgs[0].name, 'Qwen4 Uncensored v6 Q4_K_M'); // 自定义模型:display_name 优先于长文件名干
+  assert.strictEqual(cfgs[0].ctx, '128k');
+  assert.strictEqual(cfgs[1].name, 'qwen4-35b-a3b-ud-q4_k_xl'); // 无 display_name 时回退 model_name
+  assert.strictEqual(cfgs[1].ctx, '256k');
+  assert.strictEqual(cfgs[2].ctx, '');
+  assert.ok(cfgs[0].path.endsWith('strata-custom.json'));
+  assert.ok(cfgs[1].path.endsWith('strata-good.json'));
 });
 test('orderedModels: order 存在的在前按序,新发现追加在尾', () => {
   const cfgs = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
